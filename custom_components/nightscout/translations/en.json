@@ -15,6 +15,13 @@
         "data": {
           "api_secret": "API secret"
         }
+      },
+      "reauth_confirm": {
+        "title": "Nightscout API secret",
+        "description": "{site} rejected the stored API secret. Enter the current one (same value as in your uploader or Nightscout settings).",
+        "data": {
+          "api_secret": "API secret"
+        }
       }
     },
     "error": {
@@ -23,7 +30,8 @@
       "http_not_allowed": "HTTP is not allowed. Use HTTPS or enable “Allow insecure HTTP” for local URLs."
     },
     "abort": {
-      "already_configured": "This Nightscout site is already configured."
+      "already_configured": "This Nightscout site is already configured.",
+      "reauth_successful": "The API secret was updated."
     }
   },
   "options": {

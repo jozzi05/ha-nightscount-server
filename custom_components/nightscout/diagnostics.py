@@ -1,18 +1,23 @@
 """Diagnostics for the Nightscout integration.
 
-Home Assistant only loads diagnostics from this ``diagnostics`` platform
-module; the function used to live in ``__init__.py`` and was never called.
+Home Assistant only loads diagnostics from this ``diagnostics`` platform module.
+The Nightscout URL is redacted along with the secret: on most sites the URL
+alone gives read access to the glucose history, and diagnostics files are
+often pasted into public issues.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_API_SECRET, DOMAIN
+from .const import CONF_API_SECRET, CONF_URL, DOMAIN
 from .coordinator import NightscoutCoordinator
+
+TO_REDACT = {CONF_API_SECRET, CONF_URL, "title", "unique_id"}
 
 
 async def async_get_config_entry_diagnostics(
@@ -20,32 +25,30 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     """Return diagnostics for a config entry."""
     coordinator: NightscoutCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    data = entry.data.copy()
-    if CONF_API_SECRET in data and data.get(CONF_API_SECRET):
-        data[CONF_API_SECRET] = "** redacted **"
-
     diag: dict[str, Any] = {
-        "entry": {
-            "title": entry.title,
-            "unique_id": entry.unique_id,
-            "data": data,
-            "options": dict(entry.options),
-        },
+        "entry": async_redact_data(
+            {
+                "title": entry.title,
+                "unique_id": entry.unique_id,
+                "data": dict(entry.data),
+                "options": dict(entry.options),
+            },
+            TO_REDACT,
+        ),
+        "coordinator": coordinator.diagnostics() if coordinator else None,
+        "nightscout": None,
     }
-
     if coordinator and coordinator.data:
         d = coordinator.data
         diag["nightscout"] = {
             "version": d.nightscout_version,
             "glucose_unit": d.glucose_unit,
             "last_reading_at": d.last_reading_at.isoformat() if d.last_reading_at else None,
+            "cgm_stale": d.cgm.stale,
+            "loop_stale": d.loop.stale,
+            "loop_last_run": d.loop.last_run.isoformat() if d.loop.last_run else None,
+            "has_loop": d.iob.total is not None,
+            "has_pump": d.devices.reservoir is not None or d.basal.temp_active is not None,
+            "profile_switch_active": d.profile.percentage is not None,
         }
-    else:
-        diag["nightscout"] = None
-
-    if coordinator and coordinator.last_exception:
-        diag["last_error"] = repr(coordinator.last_exception)
-    else:
-        diag["last_error"] = None
-
     return diag

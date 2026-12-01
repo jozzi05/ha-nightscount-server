@@ -8,7 +8,9 @@ import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component")
 
+from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import InvalidData
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -16,7 +18,7 @@ from pytest_homeassistant_custom_component.common import (
     mock_integration,
 )
 
-from custom_components.nightscout.const import CONF_URL, DOMAIN
+from custom_components.nightscout.const import CONF_API_SECRET, CONF_URL, DOMAIN
 from custom_components.nightscout.parsers import parse_nightscout_payload
 from custom_components.nightscout.sensor import SENSORS
 from tests import payloads as p
@@ -111,7 +113,42 @@ async def test_options_form_offers_both_intervals(hass: HomeAssistant) -> None:
 async def test_details_interval_is_validated(hass: HomeAssistant) -> None:
     entry = await _setup(hass)
     flow = await hass.config_entries.options.async_init(entry.entry_id)
-    with pytest.raises(Exception, match="details_interval"):
+    with pytest.raises(InvalidData, match="details_interval"):
         await hass.config_entries.options.async_configure(
             flow["flow_id"], {"scan_interval": 60, "details_interval": 0}
         )
+
+
+async def test_reauth_updates_the_secret(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    flow = await entry.start_reauth_flow(hass)
+    assert (flow["type"], flow["step_id"]) == ("form", "reauth_confirm")
+    with (
+        patch(
+            "custom_components.nightscout.config_flow.validate_input",
+            AsyncMock(return_value={"title": "t", "url": "u"}),
+        ),
+        patch("custom_components.nightscout.async_setup_entry", AsyncMock(return_value=True)),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {CONF_API_SECRET: " new-secret "}
+        )
+    assert (result["type"], result["reason"]) == ("abort", "reauth_successful")
+    assert entry.data[CONF_API_SECRET] == "new-secret"
+    assert entry.data[CONF_URL] == "https://ns.example.com"
+
+
+async def test_reauth_rejects_a_wrong_secret(hass: HomeAssistant) -> None:
+    from custom_components.nightscout.config_flow import InvalidAuth
+
+    entry = await _setup(hass)
+    flow = await entry.start_reauth_flow(hass)
+    with patch(
+        "custom_components.nightscout.config_flow.validate_input",
+        AsyncMock(side_effect=InvalidAuth),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            flow["flow_id"], {CONF_API_SECRET: "wrong"}
+        )
+    assert (result["type"], result["errors"]) == ("form", {"base": "invalid_auth"})
+    assert entry.source != SOURCE_REAUTH

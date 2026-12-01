@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import json as _json
 import logging
+from datetime import timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,8 +31,6 @@ CARD_URL_BASE = f"/{DOMAIN}"
 CARD_URL = f"{CARD_URL_BASE}/{CARD_JS}"
 _FRONTEND_REGISTERED = False
 
-import json as _json
-
 _MANIFEST_VERSION = _json.loads(
     (Path(__file__).parent / "manifest.json").read_text()
 ).get("version", "0.0.0")
@@ -44,7 +43,7 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
 
 async def _async_register_frontend(hass: HomeAssistant) -> None:
     """Register the Lovelace card JS as a static path and Lovelace resource."""
-    global _FRONTEND_REGISTERED  # noqa: PLW0603
+    global _FRONTEND_REGISTERED
     if _FRONTEND_REGISTERED:
         return
 
@@ -99,6 +98,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         api_secret=entry.data.get(CONF_API_SECRET),
         update_interval=timedelta(seconds=int(scan_interval)),
         details_interval=timedelta(minutes=int(details_interval)),
+        config_entry=entry,
     )
 
     await coordinator.async_config_entry_first_refresh()

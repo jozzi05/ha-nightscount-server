@@ -1,17 +1,21 @@
 """Config flow for Nightscout."""
 
+# Schemas use voluptuous, which every supported Home Assistant (2024.11+)
+# accepts; newer cores type data_schema as probatio, hence the mypy override
+# for this module (see mypy.ini).
+
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlparse
 
 import aiohttp
-from aiohttp import ClientTimeout
 import voluptuous as vol
-
+from aiohttp import ClientTimeout
 from homeassistant import config_entries
+from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -93,7 +97,7 @@ class NightscoutConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Ask for Nightscout URL."""
         errors: dict[str, str] = {}
 
@@ -116,7 +120,7 @@ class NightscoutConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_api_secret(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Optional API secret."""
         errors: dict[str, str] = {}
 
@@ -153,6 +157,33 @@ class NightscoutConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Nightscout rejected the stored API secret."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Ask for a new API secret and check it before saving."""
+        entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            data = {**entry.data, CONF_API_SECRET: (user_input.get(CONF_API_SECRET) or "").strip()}
+            try:
+                await validate_input(self.hass, data)
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            else:
+                return self.async_update_reload_and_abort(entry, data=data)
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=STEP_SECRET_SCHEMA,
+            errors=errors,
+            description_placeholders={"site": entry.title},
+        )
+
     @staticmethod
     @config_entries.callback
     def async_get_options_flow(
@@ -167,7 +198,7 @@ class NightscoutOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
-    ) -> FlowResult:
+    ) -> ConfigFlowResult:
         """Manage options."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
