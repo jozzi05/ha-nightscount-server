@@ -57,7 +57,7 @@ LOOP_ROW: dict[str, Any] = {
         "clock": iso(ago(minutes=2)),
         "reservoir": 102.3,
         "battery": {"percent": 75},
-        "manufacturer": "Insulet",
+        "manufacturer": "Example Pumps",
         "model": "Dash",
         "suspended": False,
     },
@@ -75,7 +75,7 @@ LOOP_OVERRIDE = {
 
 
 def test_loop_full_output() -> None:
-    status = {"version": "15.0.7", "settings": {"units": "mg/dl"}}
+    status = {"version": "15.0.0", "settings": {"units": "mg/dl"}}
     data = parse_nightscout_payload(status, ENTRIES, [LOOP_ROW], [], [LOOP_OVERRIDE], NOW)
 
     assert data.cgm.glucose == 110

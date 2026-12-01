@@ -43,7 +43,7 @@ async def test_diagnostics_redact_url_and_secret_and_report_state() -> None:
     }
     assert diag["coordinator"] == {"last_update_success": True}
     assert diag["nightscout"] == {
-        "version": "15.0.7",
+        "version": "15.0.0",
         "glucose_unit": "mg/dL",
         "last_reading_at": p.ago(minutes=2).isoformat(),
         "cgm_stale": False,

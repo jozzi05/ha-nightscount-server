@@ -122,7 +122,7 @@ async def test_details_interval_is_validated(hass: HomeAssistant) -> None:
 async def test_device_is_a_service_with_version(hass: HomeAssistant) -> None:
     entry = await _setup(hass)
     [device] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
-    assert (device.model, device.sw_version) == ("Nightscout", "15.0.7")
+    assert (device.model, device.sw_version) == ("Nightscout", "15.0.0")
     assert device.entry_type is dr.DeviceEntryType.SERVICE
 
 

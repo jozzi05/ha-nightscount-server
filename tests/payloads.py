@@ -26,7 +26,7 @@ def ago(**kw: float) -> datetime:
 
 STATUS: dict[str, Any] = {
     "status": "ok",
-    "version": "15.0.7",
+    "version": "15.0.0",
     "settings": {
         "units": "mg/dl",
         "thresholds": {"bgHigh": 260, "bgTargetTop": 180, "bgTargetBottom": 80, "bgLow": 55},

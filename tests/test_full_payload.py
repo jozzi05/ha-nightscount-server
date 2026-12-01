@@ -25,7 +25,7 @@ from tests import payloads as p
 
 EXPECTED = NightscoutData(
     glucose_unit="mg/dL",
-    nightscout_version="15.0.7",
+    nightscout_version="15.0.0",
     active_profile="Main",
     cgm=CgmData(
         glucose=142.0,
