@@ -125,7 +125,11 @@ PROFILE: list[dict[str, Any]] = [
 ]
 
 TREATMENTS: list[dict[str, Any]] = [
-    {"eventType": "Site Change", "created_at": iso(ago(days=2, hours=3)), "date": ms(ago(days=2, hours=3))},
+    {
+        "eventType": "Site Change",
+        "created_at": iso(ago(days=2, hours=3)),
+        "date": ms(ago(days=2, hours=3)),
+    },
     {"eventType": "Site Change", "created_at": iso(ago(days=5))},
     {"eventType": "Sensor Change", "created_at": iso(ago(days=6))},
     {"eventType": "Insulin Change", "created_at": iso(ago(days=2, hours=3))},

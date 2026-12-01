@@ -67,9 +67,9 @@ def test_loop_values_and_prediction_ignore_zero_temp_curve() -> None:
     assert data.iob.bolus == 2.9 and data.iob.basal == -0.4
     loop = data.loop
     assert loop.eventual_bg == 150
-    assert loop.predicted_low == 95  # IOB curve at +15 min, ZT 40 ignored
+    assert loop.predicted_low == 95  # IOB curve, ZT 40 ignored
     assert loop.prediction is not None
-    assert loop.prediction.low_in_minutes == 15
+    assert loop.prediction.low_in_minutes == 13  # +15 min after a forecast made 2 min ago
     assert loop.prediction.low_curve == "IOB"
     assert loop.predicted_high == 130
     assert loop.isf == 40
@@ -94,7 +94,11 @@ def test_loop_app_devicestatus() -> None:
             "iob": {"iob": 1.5},
             "cob": {"cob": 12},
             "predicted": {"values": [110, 105, 100, 102, 120]},
-            "enacted": {"rate": 0.0, "duration": 30, "timestamp": _iso(NOW - timedelta(minutes=10))},
+            "enacted": {
+                "rate": 0.0,
+                "duration": 30,
+                "timestamp": _iso(NOW - timedelta(minutes=10)),
+            },
         },
         "uploader": {"battery": 80},
     }
@@ -112,6 +116,14 @@ def test_newest_row_per_kind_when_uploaders_interleave() -> None:
     xdrip_row = {"created_at": _iso(NOW), "uploaderBattery": 30, "device": "xDrip"}
     data = parse_nightscout_payload({}, [], [loop_row, xdrip_row], [], [], NOW)
     assert data.iob.total == 2.5  # not lost because a newer row has no openaps
+    assert data.devices.uploader_battery == 55  # the loop phone, not the newer xDrip+ row
+
+
+def test_uploader_battery_falls_back_to_any_phone() -> None:
+    loop_row = _oref_row()
+    del loop_row["uploaderBattery"]
+    xdrip_row = {"created_at": _iso(NOW), "uploaderBattery": 30, "device": "xDrip"}
+    data = parse_nightscout_payload({}, [], [loop_row, xdrip_row], [], [], NOW)
     assert data.devices.uploader_battery == 30
 
 
@@ -174,19 +186,43 @@ def test_temp_target_active_and_expired() -> None:
 
 
 def test_temp_target_cancel_has_zero_duration() -> None:
-    tt = {"eventType": "Temporary Target", "created_at": _iso(NOW), "duration": 0, "targetBottom": 140}
+    tt = {
+        "eventType": "Temporary Target",
+        "created_at": _iso(NOW),
+        "duration": 0,
+        "targetBottom": 140,
+    }
     data = parse_nightscout_payload({}, [], [], [], [tt], NOW)
     assert data.treatments.temp_target is None
 
 
 def test_treatment_derived_values() -> None:
     treatments = [
-        {"eventType": "Correction Bolus", "insulin": 0.4, "type": "SMB", "date": int((NOW - timedelta(minutes=5)).timestamp() * 1000)},
-        {"eventType": "Meal Bolus", "insulin": 4, "carbs": 40, "created_at": _iso(NOW - timedelta(hours=1))},
+        {
+            "eventType": "Correction Bolus",
+            "insulin": 0.4,
+            "type": "SMB",
+            "date": int((NOW - timedelta(minutes=5)).timestamp() * 1000),
+        },
+        {
+            "eventType": "Meal Bolus",
+            "insulin": 4,
+            "carbs": 40,
+            "created_at": _iso(NOW - timedelta(hours=1)),
+        },
         {"eventType": "Insulin Change", "created_at": _iso(NOW - timedelta(days=2))},
         {"eventType": "Pump Battery Change", "created_at": _iso(NOW - timedelta(days=9))},
-        {"eventType": "Announcement", "notes": "Hello", "created_at": _iso(NOW - timedelta(hours=3))},
-        {"eventType": "Temp Basal", "absolute": 1.2, "duration": 30, "created_at": _iso(NOW - timedelta(minutes=5))},
+        {
+            "eventType": "Announcement",
+            "notes": "Hello",
+            "created_at": _iso(NOW - timedelta(hours=3)),
+        },
+        {
+            "eventType": "Temp Basal",
+            "absolute": 1.2,
+            "duration": 30,
+            "created_at": _iso(NOW - timedelta(minutes=5)),
+        },
     ]
     data = parse_nightscout_payload({}, [], [], [], treatments, NOW)
     tr = data.treatments
@@ -202,7 +238,15 @@ def test_treatment_derived_values() -> None:
 
 
 def test_trend_and_cgm_device() -> None:
-    entries = [{"type": "sgv", "sgv": 100, "date": 1_700_000_000_000, "direction": "Flat", "device": "Some CGM"}]
+    entries = [
+        {
+            "type": "sgv",
+            "sgv": 100,
+            "date": int(NOW.timestamp() * 1000),
+            "direction": "Flat",
+            "device": "Some CGM",
+        }
+    ]
     data = parse_nightscout_payload({}, entries, [], [], [], NOW)
     assert data.cgm.direction == "Flat"
     assert data.cgm.device == "Some CGM"

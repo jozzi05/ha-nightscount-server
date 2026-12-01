@@ -34,6 +34,7 @@ EXPECTED = NightscoutData(
         direction="FortyFiveUp",
         last_reading_at=p.ago(minutes=2),
         device="Example CGM",
+        stale=False,
     ),
     iob=IobParts(total=2.31, bolus=1.86, basal=0.45),
     cob=0.0,
@@ -41,10 +42,11 @@ EXPECTED = NightscoutData(
         reservoir=88.5,
         pump_battery=0.0,  # a real 0 must not become "unknown"
         pump_status="Closed loop",
-        uploader_battery=51.0,  # newest row with a battery is the xDrip+ phone
-        uploader_charging=None,
-        uploader_device="xDrip-phone",
-        uploader_app=None,
+        # Follows the phone running the loop, not the newer xDrip+ row.
+        uploader_battery=64.0,
+        uploader_charging=False,
+        uploader_device="openaps://phone",
+        uploader_app="AAPS",
     ),
     loop=LoopData(
         last_run=p.ago(minutes=2),
@@ -56,16 +58,16 @@ EXPECTED = NightscoutData(
         predicted_high=162.0,
         prediction=Prediction(
             low=127.0,
-            low_in_minutes=30,
+            low_in_minutes=28,  # minutes from now; the forecast was made 2 min ago
             low_curve="IOB",
             high=162.0,
-            high_in_minutes=30,
+            high_in_minutes=28,
             high_curve="UAM",
             curves=("IOB", "UAM"),  # ZT is a what-if curve, never a forecast
         ),
         insulin_required=0.42,
         sensitivity_ratio=1.12,
-        isf=38.0,  # 38.5 rounded half-to-even in mg/dL
+        isf=38.5,  # ISF keeps one decimal in mg/dL
         target=100.0,
     ),
     basal=BasalData(
@@ -82,6 +84,8 @@ EXPECTED = NightscoutData(
         target_low=95.0,
         target_high=105.0,
         dia=5.0,
+        name="Main",
+        units_mmol=False,
     ),
     treatments=TreatmentData(
         cannula_changed_at=p.ago(days=2, hours=3),
@@ -169,4 +173,3 @@ def test_status_just_inside_the_cutoff_is_current() -> None:
     )
     assert data.loop.stale is False
     assert data.iob.total == 2.31
-

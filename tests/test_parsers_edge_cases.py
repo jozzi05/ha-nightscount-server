@@ -57,7 +57,11 @@ def test_openaps_iob_as_list() -> None:
 
 
 def test_malformed_profile_documents_are_skipped() -> None:
-    profile = ["junk", {"mills": "bad"}, {"mills": 5, "defaultProfile": "P", "store": {"P": {"dia": 4}}}]
+    profile = [
+        "junk",
+        {"mills": "bad"},
+        {"mills": 5, "defaultProfile": "P", "store": {"P": {"dia": 4}}},
+    ]
     data = parse_nightscout_payload({}, [], [], profile, [], NOW)
     assert data.active_profile == "P"
     assert data.profile.dia == 4
@@ -93,26 +97,48 @@ def test_prediction_minutes_follow_list_position_with_gaps() -> None:
 
 
 def test_temp_basal_pump_remaining_is_aged_from_pump_clock() -> None:
-    pump = {"clock": iso(ago(minutes=4)), "extended": {"BaseBasalRate": 1, "TempBasalAbsoluteRate": 2, "TempBasalRemaining": 10}}
+    pump = {
+        "clock": iso(ago(minutes=4)),
+        "extended": {"BaseBasalRate": 1, "TempBasalAbsoluteRate": 2, "TempBasalRemaining": 10},
+    }
     temp = temp_basal_now(pump, None, None, [], NOW)
     assert temp is not None and (temp.rate, temp.remaining) == (2, 6)
 
 
 def test_temp_basal_pump_expired_since_upload() -> None:
-    pump = {"clock": iso(ago(minutes=15)), "extended": {"BaseBasalRate": 1, "TempBasalAbsoluteRate": 2, "TempBasalRemaining": 10}}
+    pump = {
+        "clock": iso(ago(minutes=15)),
+        "extended": {"BaseBasalRate": 1, "TempBasalAbsoluteRate": 2, "TempBasalRemaining": 10},
+    }
     temp = temp_basal_now(pump, None, None, [], NOW)
     assert temp is not None and temp.rate is None and temp.remaining == 0
 
 
 def test_temp_basal_skips_unusable_and_unreceived_candidates() -> None:
-    treatments = [{"eventType": "Temp Basal", "created_at": iso(ago(minutes=1)), "duration": 30}]  # no rate
-    loop_unreceived = {"enacted": {"rate": 0.0, "duration": 30, "timestamp": iso(ago(minutes=2)), "received": False}}
+    treatments = [
+        {"eventType": "Temp Basal", "created_at": iso(ago(minutes=1)), "duration": 30}
+    ]  # no rate
+    loop_unreceived = {
+        "enacted": {
+            "rate": 0.0,
+            "duration": 30,
+            "timestamp": iso(ago(minutes=2)),
+            "received": False,
+        }
+    }
     openaps = {"enacted": {"rate": 1.4, "duration": 30, "timestamp": iso(ago(minutes=5))}}
     temp = temp_basal_now(None, openaps, loop_unreceived, treatments, NOW)
     assert temp is not None and (temp.rate, temp.remaining, temp.source) == (1.4, 25, "loop")
 
 
 def test_temp_basal_expired_treatment_means_no_temp() -> None:
-    treatments = [{"eventType": "Temp Basal", "created_at": iso(NOW - timedelta(hours=1)), "absolute": 2, "duration": 30}]
+    treatments = [
+        {
+            "eventType": "Temp Basal",
+            "created_at": iso(NOW - timedelta(hours=1)),
+            "absolute": 2,
+            "duration": 30,
+        }
+    ]
     temp = temp_basal_now(None, None, None, treatments, NOW)
     assert temp is not None and temp.rate is None and temp.remaining == 0

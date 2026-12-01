@@ -105,13 +105,17 @@ def test_attributes() -> None:
     sensors = _sensors(_data())
     assert sensors["glucose"].extra_state_attributes == {"direction": "FortyFiveUp", "raw_mgdl": 142.0}
     assert sensors["predicted_min"].extra_state_attributes == {
-        "in_minutes": 30,
+        "in_minutes": 28,
         "curve": "IOB",
         "horizon_minutes": 60,
         "curves": ["IOB", "UAM"],
     }
     assert sensors["basal_current"].extra_state_attributes == {"temp_basal_active": True, "source": "pump"}
-    assert sensors["uploader_battery"].extra_state_attributes == {"device": "xDrip-phone"}
+    assert sensors["uploader_battery"].extra_state_attributes == {
+        "charging": False,
+        "device": "openaps://phone",
+        "app": "AAPS",
+    }
     assert sensors["temp_target"].extra_state_attributes["reason"] == "Activity"
     assert sensors["last_bolus"].extra_state_attributes["bolus_type"] == "SMB"
     assert sensors["loop_last_run"].extra_state_attributes["algorithm"] == "SMB"
