@@ -10,12 +10,13 @@ from urllib.parse import urlencode
 
 import aiohttp
 from aiohttp import ClientTimeout
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
-from .parsers import NightscoutData, parse_nightscout_payload
+from .parsers import CHANGE_EVENT_TYPES, NightscoutData, parse_nightscout_payload
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -24,13 +25,6 @@ _LOGGER = logging.getLogger(__name__)
 # ``count=N`` is filled by SMBs / temp basals, so each query targets what it needs.
 TREATMENT_LOOKBACK = timedelta(days=30)
 RECENT_LOOKBACK = timedelta(days=2)
-CHANGE_EVENT_TYPES = (
-    "Site Change",
-    "Sensor Start",
-    "Sensor Change",
-    "Insulin Change",
-    "Pump Battery Change",
-)
 
 
 def _iso(dt: datetime) -> str:
@@ -63,11 +57,11 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
 
     def __init__(
         self,
-        hass,
+        hass: HomeAssistant,
         *,
         url: str,
         api_secret: str | None,
-        update_interval,
+        update_interval: timedelta,
     ) -> None:
         super().__init__(
             hass,
@@ -77,6 +71,9 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         )
         self._url = url.rstrip("/")
         self._api_secret = (api_secret or "").strip() or None
+        # Last good result per treatment query, so one failed query does not
+        # make its sensors flap to unavailable for a poll.
+        self._treatment_cache: dict[str, list[dict[str, Any]]] = {}
 
     @property
     def base_url(self) -> str:
@@ -121,7 +118,6 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
             *(self._async_fetch_json(session, q) for q in queries.values()),
             return_exceptions=True,
         )
-        treatments: list[dict[str, Any]] = []
         for name, res in zip(queries, results, strict=True):
             if isinstance(res, BaseException):
                 # Never swallow cancellation / interpreter exits.
@@ -130,10 +126,12 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
                 # Bad credentials must fail the update, not hide as "no data".
                 if isinstance(res, UpdateFailed) and res.args[:1] == ("authentication_failed",):
                     raise res
-                _LOGGER.debug("Nightscout treatments (%s) skipped: %s", name, res)
+                _LOGGER.debug(
+                    "Nightscout treatments (%s) failed, keeping last result: %s", name, res
+                )
             elif isinstance(res, list):
-                treatments.extend(t for t in res if isinstance(t, dict))
-        return treatments
+                self._treatment_cache[name] = [t for t in res if isinstance(t, dict)]
+        return [t for rows in self._treatment_cache.values() for t in rows]
 
     async def _async_update_data(self) -> NightscoutData:
         session = async_get_clientsession(self.hass)
@@ -150,6 +148,14 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         now = dt_util.utcnow()
         treatments_list = await self._async_fetch_treatments(session, now)
 
-        return parse_nightscout_payload(
-            status, entries_list, ds_list, profile_raw, treatments_list, now
+        # Parsing resolves the profile timezone (tzdata file I/O), so keep it
+        # off the event loop.
+        return await self.hass.async_add_executor_job(
+            parse_nightscout_payload,
+            status,
+            entries_list,
+            ds_list,
+            profile_raw,
+            treatments_list,
+            now,
         )
