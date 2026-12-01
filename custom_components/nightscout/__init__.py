@@ -6,7 +6,7 @@ import json as _json
 import logging
 from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .const import (
     CONF_API_SECRET,
@@ -36,11 +36,6 @@ _MANIFEST_VERSION = _json.loads(
 ).get("version", "0.0.0")
 
 
-async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
-    """Set up Nightscout."""
-    return True
-
-
 async def _async_register_frontend(hass: HomeAssistant) -> None:
     """Register the Lovelace card JS as a static path and Lovelace resource."""
     global _FRONTEND_REGISTERED
@@ -57,30 +52,32 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(CARD_URL, str(js_path), False)]
     )
+    # The route exists now; registering it again (next entry, reload) would fail.
+    _FRONTEND_REGISTERED = True
 
     url_with_version = f"{CARD_URL}?v={_MANIFEST_VERSION}"
 
     lovelace = hass.data.get("lovelace")
-    if lovelace and hasattr(lovelace, "resources"):
-        resources = lovelace.resources
-        if hasattr(resources, "async_load") and not resources.loaded:
-            await resources.async_load()
-        existing = [
-            r for r in resources.async_items()
-            if r.get("url", "").startswith(CARD_URL)
-        ]
-        if existing:
-            resource = existing[0]
-            if resource.get("url") != url_with_version:
-                await resources.async_update_item(
-                    resource["id"], {"url": url_with_version}
-                )
-        else:
-            await resources.async_create_item(
-                {"res_type": "module", "url": url_with_version}
-            )
+    # A LovelaceData object on newer cores, a dict on older ones.
+    resources = (
+        lovelace.get("resources")
+        if isinstance(lovelace, dict)
+        else getattr(lovelace, "resources", None)
+    )
+    if resources is None or not hasattr(resources, "async_create_item"):
+        # YAML-mode resources cannot be edited; the user adds the card by hand.
+        _LOGGER.info("Add %s as a Lovelace resource to use the Nightscout card", CARD_URL)
+        return
+    if hasattr(resources, "async_load") and not resources.loaded:
+        await resources.async_load()
+    existing = [r for r in resources.async_items() if r.get("url", "").startswith(CARD_URL)]
+    if existing:
+        resource = existing[0]
+        if resource.get("url") != url_with_version:
+            await resources.async_update_item(resource["id"], {"url": url_with_version})
+    else:
+        await resources.async_create_item({"res_type": "module", "url": url_with_version})
 
-    _FRONTEND_REGISTERED = True
     _LOGGER.debug("Registered Nightscout card at %s", CARD_URL)
 
 
@@ -88,7 +85,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Nightscout from a config entry."""
     from .coordinator import NightscoutCoordinator
 
-    await _async_register_frontend(hass)
+    try:
+        await _async_register_frontend(hass)
+    except Exception:  # the card is optional; the sensors must still load
+        _LOGGER.warning(
+            "Could not register the Nightscout card; add %s as a Lovelace resource by hand",
+            CARD_URL,
+            exc_info=True,
+        )
 
     scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
     details_interval = entry.options.get(CONF_DETAILS_INTERVAL, DEFAULT_DETAILS_INTERVAL)

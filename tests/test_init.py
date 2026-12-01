@@ -8,7 +8,6 @@ import pytest
 
 pytest.importorskip("pytest_homeassistant_custom_component")
 
-from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import InvalidData
 from homeassistant.helpers import device_registry as dr
@@ -159,4 +158,4 @@ async def test_reauth_rejects_a_wrong_secret(hass: HomeAssistant) -> None:
             flow["flow_id"], {CONF_API_SECRET: "wrong"}
         )
     assert (result["type"], result["errors"]) == ("form", {"base": "invalid_auth"})
-    assert entry.source != SOURCE_REAUTH
+    assert entry.data.get(CONF_API_SECRET) is None  # nothing saved
