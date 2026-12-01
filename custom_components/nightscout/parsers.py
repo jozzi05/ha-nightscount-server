@@ -38,7 +38,10 @@ def parse_iso_dt(value: object) -> datetime | None:
         if not math.isfinite(value):
             return None
         sec = float(value) / 1000.0 if value > EPOCH_MS_THRESHOLD else float(value)
-        return datetime.fromtimestamp(sec, tz=UTC)
+        try:
+            return datetime.fromtimestamp(sec, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
     if isinstance(value, str):
         try:
             dt = datetime.fromisoformat(value)  # handles "Z" on Python 3.11+
@@ -86,6 +89,11 @@ def _first_num(data: JsonDict, paths: Iterable[tuple[str, ...]]) -> float | None
         if value is not None:
             return value
     return None
+
+
+def _first_not_none(*values: float | None) -> float | None:
+    """First value that is not ``None`` (unlike ``or``, keeps a real 0)."""
+    return next((v for v in values if v is not None), None)
 
 
 def _str(value: object) -> str | None:
@@ -215,7 +223,7 @@ def split_devicestatus(rows: list[JsonDict]) -> DeviceStatusRows:
         rows, lambda r: isinstance(r.get("openaps"), dict) or isinstance(r.get("loop"), dict)
     )
     pump_row = latest_row(rows, lambda r: isinstance(r.get("pump"), dict))
-    openaps = _dict(loop_row.get("openaps")) if loop_row else {}
+    openaps = _normalize_openaps(_dict(loop_row.get("openaps"))) if loop_row else {}
     loop = _dict(loop_row.get("loop")) if loop_row else {}
     return DeviceStatusRows(
         openaps=openaps or None,
@@ -224,6 +232,15 @@ def split_devicestatus(rows: list[JsonDict]) -> DeviceStatusRows:
         uploader_row=latest_row(rows, lambda r: parse_uploader_battery(r) is not None),
         latest_row=latest_row(rows, lambda r: True),
     )
+
+
+def _normalize_openaps(openaps: JsonDict) -> JsonDict:
+    """oref0 rigs post ``iob`` as a list of IOB ticks; the first one is "now"."""
+    iob = openaps.get("iob")
+    if isinstance(iob, list):
+        first = next((i for i in iob if isinstance(i, dict)), None)
+        return {**openaps, "iob": first or {}}
+    return openaps
 
 
 def iob_from_openaps(openaps: JsonDict) -> float | None:
@@ -289,7 +306,7 @@ def parse_pump_battery_percent(devicestatus: JsonDict) -> float | None:
     pct = _num(_get_nested(pump, "battery", "percent"))
     if pct is not None:
         return pct
-    return _num(pump.get("batteryPercent")) or _num(pump.get("battery_percent"))
+    return _first_not_none(_num(pump.get("batteryPercent")), _num(pump.get("battery_percent")))
 
 
 def parse_uploader_battery(devicestatus: JsonDict) -> float | None:
@@ -306,7 +323,7 @@ def parse_reservoir(devicestatus: JsonDict) -> float | None:
     if res is not None:
         return res
     ext = _dict(pump.get("extended"))
-    return _num(ext.get("reservoir")) or _num(ext.get("Reservoir"))
+    return _first_not_none(_num(ext.get("reservoir")), _num(ext.get("Reservoir")))
 
 
 def _age_to_timestamp(pump: JsonDict, minutes: object) -> datetime | None:
@@ -569,9 +586,13 @@ def schedule_value(schedule: object, seconds: int) -> float | None:
         if not isinstance(slot, dict):
             continue
         start, value = _slot_start(slot), _num(slot.get("value"))
-        if start is not None and value is not None and start <= seconds:
+        if start is not None and value is not None:
             slots.append((start, value))
-    return max(slots)[1] if slots else None
+    if not slots:
+        return None
+    started = [slot for slot in slots if slot[0] <= seconds]
+    # Before the first slot of the day, the previous day's last slot still runs.
+    return max(started or slots)[1]
 
 
 @dataclass(frozen=True, slots=True)
@@ -617,10 +638,19 @@ def build_profile(profile_payload: object, now: datetime, mmol: bool) -> Profile
 
 # --- Treatments -------------------------------------------------------------
 
-SITE_CHANGE_EVENT_TYPES = frozenset(
-    {"site change", "pump site change", "infusion site change", "cannula change"}
+# Nightscout Careportal event types. The coordinator queries exactly these
+# names (the server filter is an exact, case-sensitive match), so the parser
+# must not expect any other spelling.
+SITE_CHANGE_EVENT_TYPES = ("Site Change",)
+SENSOR_START_EVENT_TYPES = ("Sensor Start", "Sensor Change")
+INSULIN_CHANGE_EVENT_TYPES = ("Insulin Change",)
+PUMP_BATTERY_CHANGE_EVENT_TYPES = ("Pump Battery Change",)
+CHANGE_EVENT_TYPES = (
+    *SITE_CHANGE_EVENT_TYPES,
+    *SENSOR_START_EVENT_TYPES,
+    *INSULIN_CHANGE_EVENT_TYPES,
+    *PUMP_BATTERY_CHANGE_EVENT_TYPES,
 )
-SENSOR_START_EVENT_TYPES = frozenset({"sensor start", "sensor change"})
 
 
 def _event_type(t: JsonDict) -> str:
@@ -660,14 +690,9 @@ def _latest_time(treatments: Iterable[JsonDict], predicate: Predicate) -> dateti
     return _treatment_datetime(t) if t else None
 
 
-def _is_site_change_treatment(t: JsonDict) -> bool:
-    et = _event_type(t)
-    return et in SITE_CHANGE_EVENT_TYPES or "site change" in et
-
-
 def latest_site_change_from_treatments(treatments: list[JsonDict]) -> datetime | None:
     """Timestamp of the most recent treatment that marks a site change."""
-    return _latest_time(treatments, _is_site_change_treatment)
+    return _latest_time(treatments, event_type_in(SITE_CHANGE_EVENT_TYPES))
 
 
 def latest_sensor_start_from_treatments(treatments: list[JsonDict]) -> datetime | None:
@@ -793,8 +818,10 @@ def build_treatments(
         or parse_cannula_timestamp(fallback),
         sensor_started_at=latest_sensor_start_from_treatments(treatments)
         or parse_sensor_timestamp(fallback),
-        insulin_changed_at=_latest_time(treatments, event_type_in(["Insulin Change"])),
-        pump_battery_changed_at=_latest_time(treatments, event_type_in(["Pump Battery Change"])),
+        insulin_changed_at=_latest_time(treatments, event_type_in(INSULIN_CHANGE_EVENT_TYPES)),
+        pump_battery_changed_at=_latest_time(
+            treatments, event_type_in(PUMP_BATTERY_CHANGE_EVENT_TYPES)
+        ),
         last_bolus=last_bolus(treatments),
         last_carbs=last_carbs(treatments),
         temp_target=active_temp_target(treatments, now, mmol),
@@ -814,15 +841,26 @@ class TempBasal:
     source: str
 
 
-def _temp_from_pump(pump: JsonDict | None) -> TempBasal | None:
+def _temp_from_pump(pump: JsonDict | None, now: datetime) -> TempBasal | None:
     """AAPS publishes the live temp basal in ``pump.extended``."""
-    ext = _dict(pump.get("extended")) if pump else {}
+    if not pump:
+        return None
+    ext = _dict(pump.get("extended"))
     if "BaseBasalRate" not in ext and "TempBasalAbsoluteRate" not in ext:
         return None
     rate = _num(ext.get("TempBasalAbsoluteRate"))
-    if rate is None:
+    remaining = _num(ext.get("TempBasalRemaining"))
+    clock = parse_iso_dt(pump.get("clock"))
+    if remaining is not None and clock is not None:
+        # ``TempBasalRemaining`` was computed at upload time (``pump.clock``).
+        remaining -= max(0.0, (now - clock).total_seconds() / 60.0)
+    if rate is None or (remaining is not None and remaining <= 0):
         return TempBasal(rate=None, remaining=0, source="pump")
-    return TempBasal(rate=rate, remaining=_num(ext.get("TempBasalRemaining")), source="pump")
+    return TempBasal(
+        rate=rate,
+        remaining=round(remaining) if remaining is not None else None,
+        source="pump",
+    )
 
 
 def temp_basal_now(
@@ -833,30 +871,32 @@ def temp_basal_now(
     now: datetime,
 ) -> TempBasal | None:
     """Active temp basal from the pump, else the newest treatment / loop enactment."""
-    from_pump = _temp_from_pump(pump)
+    from_pump = _temp_from_pump(pump, now)
     if from_pump:
         return from_pump
 
-    candidates: list[tuple[datetime, float | None, float | None, str]] = []
+    candidates: list[tuple[datetime, float, float, str]] = []
     t = latest_treatment(treatments, event_type_in(["Temp Basal"]))
     if t:
         start = _treatment_datetime(t)
         rate = _num(t.get("absolute"))
         if rate is None:
             rate = _num(t.get("rate"))
-        if start:
-            candidates.append((start, rate, _num(t.get("duration")), "treatments"))
+        duration = _num(t.get("duration"))
+        if start and rate is not None and duration is not None:
+            candidates.append((start, rate, duration, "treatments"))
     for source in (openaps, loop):
         enacted = _dict(source.get("enacted")) if source else {}
+        if enacted.get("received") is False:  # Loop: the pump did not accept it
+            continue
         start = parse_iso_dt(enacted.get("timestamp"))
         rate = _num(enacted.get("rate"))
-        if start and rate is not None:
-            candidates.append((start, rate, _num(enacted.get("duration")), "loop"))
+        duration = _num(enacted.get("duration"))
+        if start and rate is not None and duration is not None:
+            candidates.append((start, rate, duration, "loop"))
     if not candidates:
         return None
     start, rate, duration, source_name = max(candidates, key=lambda c: c[0])
-    if duration is None or rate is None:
-        return None
     remaining = duration - (now - start).total_seconds() / 60.0
     if remaining <= 0:
         return TempBasal(rate=None, remaining=0, source=source_name)
