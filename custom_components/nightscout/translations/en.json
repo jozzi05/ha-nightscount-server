@@ -15,12 +15,6 @@
         "data": {
           "api_secret": "API secret"
         }
-      },
-      "init": {
-        "title": "Nightscout options",
-        "data": {
-          "scan_interval": "Polling interval (seconds)"
-        }
       }
     },
     "error": {
@@ -30,6 +24,21 @@
     },
     "abort": {
       "already_configured": "This Nightscout site is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Nightscout options",
+        "data": {
+          "scan_interval": "Polling interval (seconds)",
+          "details_interval": "Details refresh interval (minutes)"
+        },
+        "data_description": {
+          "scan_interval": "How often glucose, IOB, loop, bolus and temp basal data is fetched.",
+          "details_interval": "How often slow-changing data is fetched: profile, site / sensor / insulin / battery changes and announcements. Lower it if these look out of date; raise it to send fewer requests to Nightscout."
+        }
+      }
     }
   },
   "entity": {

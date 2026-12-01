@@ -90,3 +90,28 @@ async def test_rarely_needed_sensors_are_disabled_by_default(hass: HomeAssistant
         if e.disabled_by is not None
     }
     assert disabled == DISABLED_BY_DEFAULT
+
+
+async def test_options_form_offers_both_intervals(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    with patch("custom_components.nightscout.async_setup_entry", AsyncMock(return_value=True)):
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        schema = flow["data_schema"].schema
+        assert {str(k) for k in schema} == {"scan_interval", "details_interval"}
+        defaults = {str(k): k.default() for k in schema}
+        assert defaults == {"scan_interval": 60, "details_interval": 10}
+
+        result = await hass.config_entries.options.async_configure(
+            flow["flow_id"], {"scan_interval": 120, "details_interval": 3}
+        )
+    assert result["type"] == "create_entry"
+    assert entry.options == {"scan_interval": 120, "details_interval": 3}
+
+
+async def test_details_interval_is_validated(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    with pytest.raises(Exception, match="details_interval"):
+        await hass.config_entries.options.async_configure(
+            flow["flow_id"], {"scan_interval": 60, "details_interval": 0}
+        )

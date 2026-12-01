@@ -17,11 +17,15 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .const import (
     CONF_ALLOW_HTTP,
     CONF_API_SECRET,
+    CONF_DETAILS_INTERVAL,
     CONF_SCAN_INTERVAL,
     CONF_URL,
+    DEFAULT_DETAILS_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MAX_DETAILS_INTERVAL,
     MAX_SCAN_INTERVAL,
+    MIN_DETAILS_INTERVAL,
     MIN_SCAN_INTERVAL,
 )
 from .url import normalize_nightscout_url
@@ -168,7 +172,9 @@ class NightscoutOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             return self.async_create_entry(data=user_input)
 
-        current = self.config_entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        options = self.config_entry.options
+        current = options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+        details = options.get(CONF_DETAILS_INTERVAL, DEFAULT_DETAILS_INTERVAL)
 
         return self.async_show_form(
             step_id="init",
@@ -178,6 +184,13 @@ class NightscoutOptionsFlow(config_entries.OptionsFlow):
                         CONF_SCAN_INTERVAL,
                         default=current,
                     ): vol.All(vol.Coerce(int), vol.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)),
+                    vol.Required(
+                        CONF_DETAILS_INTERVAL,
+                        default=details,
+                    ): vol.All(
+                        vol.Coerce(int),
+                        vol.Range(min=MIN_DETAILS_INTERVAL, max=MAX_DETAILS_INTERVAL),
+                    ),
                 }
             ),
         )

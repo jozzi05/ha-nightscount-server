@@ -15,7 +15,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN
+from .const import DEFAULT_DETAILS_INTERVAL, DOMAIN
 from .parsers import CHANGE_EVENT_TYPES, NightscoutData, parse_nightscout_payload
 
 _LOGGER = logging.getLogger(__name__)
@@ -25,6 +25,12 @@ _LOGGER = logging.getLogger(__name__)
 # ``count=N`` is filled by SMBs / temp basals, so each query targets what it needs.
 TREATMENT_LOOKBACK = timedelta(days=30)
 RECENT_LOOKBACK = timedelta(days=2)
+
+
+# Queries for slow-changing data, refreshed every ``details_interval`` instead
+# of every poll. The profile is fetched on the same schedule.
+SLOW_TREATMENT_QUERIES = frozenset({"changes", "announcement"})
+PROFILE_PATH = "/api/v1/profile.json"
 
 
 def _iso(dt: datetime) -> str:
@@ -62,6 +68,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         url: str,
         api_secret: str | None,
         update_interval: timedelta,
+        details_interval: timedelta = timedelta(minutes=DEFAULT_DETAILS_INTERVAL),
     ) -> None:
         super().__init__(
             hass,
@@ -74,6 +81,10 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         # Last good result per treatment query, so one failed query does not
         # make its sensors flap to unavailable for a poll.
         self._treatment_cache: dict[str, list[dict[str, Any]]] = {}
+        self._details_interval = details_interval
+        # Last successful fetch per slow query (and the profile).
+        self._fetched_at: dict[str, datetime] = {}
+        self._profile: Any = None
 
     @property
     def base_url(self) -> str:
@@ -109,11 +120,24 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         except Exception as err:
             raise UpdateFailed(str(err)) from err
 
+    def _due(self, name: str, now: datetime) -> bool:
+        """Whether slow data ``name`` should be fetched again."""
+        last = self._fetched_at.get(name)
+        return last is None or now - last >= self._details_interval
+
     async def _async_fetch_treatments(
         self, session: aiohttp.ClientSession, now: datetime
     ) -> list[dict[str, Any]]:
-        """Run the treatment queries in parallel; they are optional except for auth."""
-        queries = treatment_queries(now)
+        """Run the due treatment queries in parallel; optional except for auth.
+
+        Slow queries run every ``details_interval``; a failed one is retried
+        on the next poll and its last good result is used meanwhile.
+        """
+        queries = {
+            name: path
+            for name, path in treatment_queries(now).items()
+            if name not in SLOW_TREATMENT_QUERIES or self._due(name, now)
+        }
         results = await asyncio.gather(
             *(self._async_fetch_json(session, q) for q in queries.values()),
             return_exceptions=True,
@@ -131,21 +155,26 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
                 )
             elif isinstance(res, list):
                 self._treatment_cache[name] = [t for t in res if isinstance(t, dict)]
+                if name in SLOW_TREATMENT_QUERIES:
+                    self._fetched_at[name] = now
         return [t for rows in self._treatment_cache.values() for t in rows]
 
     async def _async_update_data(self) -> NightscoutData:
         session = async_get_clientsession(self.hass)
+        now = dt_util.utcnow()
         status = await self._async_fetch_required(session, "/api/v1/status.json")
         entries_raw = await self._async_fetch_required(session, "/api/v1/entries.json?count=48")
         ds_raw = await self._async_fetch_required(session, "/api/v1/devicestatus.json?count=48")
-        profile_raw = await self._async_fetch_required(session, "/api/v1/profile.json")
+        if self._profile is None or self._due("profile", now):
+            self._profile = await self._async_fetch_required(session, PROFILE_PATH)
+            self._fetched_at["profile"] = now
+        profile_raw = self._profile
 
         if not isinstance(status, dict):
             status = {}
         entries_list = entries_raw if isinstance(entries_raw, list) else []
         ds_list = ds_raw if isinstance(ds_raw, list) else []
 
-        now = dt_util.utcnow()
         treatments_list = await self._async_fetch_treatments(session, now)
 
         # Parsing resolves the profile timezone (tzdata file I/O), so keep it

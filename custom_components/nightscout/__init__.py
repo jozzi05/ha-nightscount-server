@@ -9,8 +9,10 @@ from typing import TYPE_CHECKING, Any
 
 from .const import (
     CONF_API_SECRET,
+    CONF_DETAILS_INTERVAL,
     CONF_SCAN_INTERVAL,
     CONF_URL,
+    DEFAULT_DETAILS_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -90,11 +92,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await _async_register_frontend(hass)
 
     scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    details_interval = entry.options.get(CONF_DETAILS_INTERVAL, DEFAULT_DETAILS_INTERVAL)
     coordinator = NightscoutCoordinator(
         hass,
         url=entry.data[CONF_URL],
         api_secret=entry.data.get(CONF_API_SECRET),
         update_interval=timedelta(seconds=int(scan_interval)),
+        details_interval=timedelta(minutes=int(details_interval)),
     )
 
     await coordinator.async_config_entry_first_refresh()
