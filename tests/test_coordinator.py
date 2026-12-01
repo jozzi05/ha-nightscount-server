@@ -60,7 +60,7 @@ def test_queries_are_bounded_on_both_sides() -> None:
         assert path.startswith("/api/v1/treatments.json?")
         assert "find[created_at][$gte]" in params  # never rely on Nightscout's default window
         # Future-dated treatments (eCarbs, scheduled targets) are not fetched as "last".
-        assert params["find[created_at][$lte]"] == "2026-01-10T12:01:00Z"
+        assert params["find[created_at][$lte]"] == "2026-01-10T12:05:00Z"  # = parser ceiling
         assert int(params["count"]) <= 10
 
 
@@ -88,7 +88,7 @@ def test_overrides_have_their_own_query() -> None:
 def test_devicestatus_seed_then_window() -> None:
     assert dict(_params(devicestatus_path(NOW, seed=True))) == {"count": "48"}
     window = dict(_params(devicestatus_path(NOW, seed=False)))
-    assert window == {"find[created_at][$gte]": "2026-01-10T11:00:00Z", "count": "48"}
+    assert window == {"find[created_at][$gte]": "2026-01-10T09:00:00Z", "count": "48"}
 
 
 # --- Treatment fetching -------------------------------------------------------
@@ -178,6 +178,17 @@ async def test_auth_failure_fails_the_update(hass: HomeAssistant) -> None:
         await _poll(_coordinator(hass), FakeNightscout(_ok(bolus=NightscoutAuthError("x"))))
 
 
+async def test_non_list_answer_is_a_failure(hass: HomeAssistant) -> None:
+    coord = _coordinator(hass)
+    site = {"eventType": "Site Change"}
+    await _poll(coord, FakeNightscout(_ok(change_site_change=[site])))
+    error_object = FakeNightscout(_ok(change_site_change={"status": 500}))
+    assert await _poll(coord, error_object, NOW + DETAILS) == [site]
+    assert "treatments (change_site_change)" in coord.diagnostics()["failing"]
+    await _poll(coord, error_object, NOW + DETAILS + timedelta(minutes=1))
+    assert "change_site_change" in error_object.calls  # retried, not marked as fetched
+
+
 async def test_cancellation_is_not_swallowed(hass: HomeAssistant) -> None:
     with pytest.raises(asyncio.CancelledError):
         await _poll(_coordinator(hass), FakeNightscout(_ok(carbs=asyncio.CancelledError())))
@@ -192,6 +203,8 @@ class FakeServer:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.fail: dict[str, Exception] = {}
+        self.status: Any = p.STATUS
+        self.devicestatus: Any = p.DEVICESTATUS
 
     async def fetch(self, _session: object, path: str) -> Any:
         self.calls.append(path)
@@ -199,11 +212,11 @@ class FakeServer:
             if path.startswith(prefix):
                 raise err
         if path == STATUS_PATH:
-            return p.STATUS
+            return self.status
         if path == ENTRIES_PATH:
             return p.ENTRIES
         if path.startswith("/api/v1/devicestatus.json"):
-            return p.DEVICESTATUS
+            return self.devicestatus
         if path == PROFILE_PATH:
             return p.PROFILE
         return []
@@ -256,6 +269,53 @@ async def test_first_profile_failure_fails_the_update(
     server.fail[PROFILE_PATH] = UpdateFailed("http_502")
     with pytest.raises(UpdateFailed):
         await _update(_coordinator(hass), server, NOW, monkeypatch)
+
+
+MMOL_STATUS = {**p.STATUS, "settings": {**p.STATUS["settings"], "units": "mmol"}}
+
+
+async def test_failed_status_keeps_the_cached_one(
+    hass: HomeAssistant, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coord = _coordinator(hass)
+    server.status = MMOL_STATUS
+    await _update(coord, server, NOW, monkeypatch)
+    server.fail[STATUS_PATH] = UpdateFailed("http_502")
+    data = await _update(coord, server, NOW + DETAILS, monkeypatch)
+    assert data.glucose_unit == "mmol/L"
+
+
+@pytest.mark.parametrize("body", [[], None, "maintenance"])
+async def test_unexpected_status_body_does_not_flip_units(
+    hass: HomeAssistant, server: FakeServer, monkeypatch: pytest.MonkeyPatch, body: Any
+) -> None:
+    coord = _coordinator(hass)
+    server.status = MMOL_STATUS
+    await _update(coord, server, NOW, monkeypatch)
+    server.status = body
+    data = await _update(coord, server, NOW + DETAILS, monkeypatch)
+    assert data.glucose_unit == "mmol/L"
+    assert data.thresholds.low is not None
+
+
+async def test_first_status_failure_fails_the_update(
+    hass: HomeAssistant, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server.status = []
+    with pytest.raises(UpdateFailed):
+        await _update(_coordinator(hass), server, NOW, monkeypatch)
+
+
+async def test_seed_runs_once_on_a_cgm_only_site(
+    hass: HomeAssistant, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    coord = _coordinator(hass)
+    server.devicestatus = []
+    await _update(coord, server, NOW, monkeypatch)
+    later = NOW + timedelta(minutes=1)
+    await _update(coord, server, later, monkeypatch)
+    assert server.calls.count(devicestatus_path(NOW, seed=True)) == 1
+    assert devicestatus_path(later, seed=False) in server.calls
 
 
 async def test_auth_failure_starts_reauth(

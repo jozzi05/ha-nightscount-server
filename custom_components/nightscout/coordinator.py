@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
@@ -20,6 +20,7 @@ from .auth import auth_headers
 from .const import DEFAULT_DETAILS_INTERVAL, DOMAIN
 from .parsers import (
     CHANGE_EVENT_TYPES,
+    MAX_FUTURE_SKEW,
     OVERRIDE_EVENT_TYPES,
     PROFILE_SWITCH_EVENT_TYPES,
     TEMP_TARGET_EVENT_TYPES,
@@ -39,8 +40,6 @@ _LOGGER = logging.getLogger(__name__)
 TREATMENT_LOOKBACK = timedelta(days=90)
 RECENT_LOOKBACK = timedelta(days=2)
 PROFILE_SWITCH_LOOKBACK = timedelta(days=365)
-# Small allowance for clock skew; future-dated treatments are not "last" yet.
-FUTURE_ALLOWANCE = timedelta(minutes=1)
 
 
 def _change_query_name(event_type: str) -> str:
@@ -57,7 +56,9 @@ PROFILE_PATH = "/api/v1/profile.json"
 ENTRIES_PATH = "/api/v1/entries.json?count=24"
 # Only recent devicestatus is needed for current values; the newest loop / pump
 # / uploader rows seen before are remembered between polls (see _remember_rows).
-DEVICESTATUS_WINDOW = timedelta(minutes=60)
+# The window filters on the uploader's created_at, so it is wide enough to
+# absorb a phone clock that is behind; ``count`` still caps the payload.
+DEVICESTATUS_WINDOW = timedelta(hours=3)
 DEVICESTATUS_COUNT = 48
 
 
@@ -73,7 +74,8 @@ def treatment_queries(now: datetime) -> dict[str, str]:
     """Treatment query paths, keyed by purpose. All are small (``count`` 1..10)."""
     since_long = _iso(now - TREATMENT_LOOKBACK)
     since_recent = _iso(now - RECENT_LOOKBACK)
-    until = _iso(now + FUTURE_ALLOWANCE)
+    # The parser drops anything later than this too (clock skew allowance).
+    until = _iso(now + MAX_FUTURE_SKEW)
 
     def path(*params: tuple[str, str], since: str, count: int = 1) -> str:
         query = [
@@ -111,7 +113,8 @@ def treatment_queries(now: datetime) -> dict[str, str]:
 
 
 def devicestatus_path(now: datetime, *, seed: bool) -> str:
-    """Recent devicestatus; the first poll fetches the last rows regardless of age."""
+    """Recent devicestatus; the first poll fetches the newest rows without a
+    date filter (Nightscout may still apply its default date window)."""
     query: list[tuple[str, str]] = [("count", str(DEVICESTATUS_COUNT))]
     if not seed:
         query.insert(0, ("find[created_at][$gte]", _iso(now - DEVICESTATUS_WINDOW)))
@@ -152,8 +155,9 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         # Last successful fetch per slow item (treatment queries, profile, status).
         self._fetched_at: dict[str, datetime] = {}
         self._failing: set[str] = set()
-        self._profile: Any = None
+        self._profile: object = None
         self._status: dict[str, Any] | None = None
+        self._seeded = False
         # Newest loop / pump / uploader rows seen so far: keeps "loop last ran"
         # known after the phone goes quiet, while only recent rows are fetched.
         self._remembered_rows: list[dict[str, Any]] = []
@@ -239,12 +243,15 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
                 if name in SLOW_TREATMENT_QUERIES:
                     self._fetched_at[name] = now
                 self._record_success(f"treatments ({name})", now, slow=False)
+            else:
+                # An error object or null: keep the last result, retry next poll.
+                self._record_failure(f"treatments ({name})", UpdateFailed("unexpected_payload"))
         return [t for rows in self._treatment_cache.values() for t in rows]
 
-    async def _async_fetch_profile(self, session: aiohttp.ClientSession, now: datetime) -> Any:
+    async def _async_fetch_profile(self, session: aiohttp.ClientSession, now: datetime) -> None:
         """Profile on the slow schedule; a failure keeps the cached profile."""
         if self._profile is not None and not self._due("profile", now):
-            return self._profile
+            return
         try:
             self._profile = await self._async_fetch_required(session, PROFILE_PATH)
         except UpdateFailed as err:
@@ -253,7 +260,29 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
             self._record_failure("profile", err)
         else:
             self._record_success("profile", now, slow=True)
-        return self._profile
+
+    async def _async_fetch_status(self, session: aiohttp.ClientSession, now: datetime) -> None:
+        """Status (units, thresholds, version) on the slow schedule.
+
+        A failure or an unexpected body keeps the cached status, so the glucose
+        unit never flips because of one bad response.
+        """
+        if self._status is not None and not self._due("status", now):
+            return
+        try:
+            raw = await self._async_fetch_required(session, STATUS_PATH)
+        except UpdateFailed as err:
+            if self._status is None or isinstance(err, NightscoutAuthError):
+                raise
+            self._record_failure("status", err)
+            return
+        if isinstance(raw, dict):
+            self._status = raw
+            self._record_success("status", now, slow=True)
+        elif self._status is None:
+            raise UpdateFailed("unexpected_status_payload")
+        else:
+            self._record_failure("status", UpdateFailed("unexpected_payload"))
 
     def _remember_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Merge fetched rows with the remembered newest loop / pump / uploader rows."""
@@ -284,30 +313,25 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
     async def _async_update(self) -> NightscoutData:
         session = async_get_clientsession(self.hass)
         now = dt_util.utcnow()
-        status_due = self._status is None or self._due("status", now)
-        ds_path = devicestatus_path(now, seed=not self._remembered_rows)
+        ds_path = devicestatus_path(now, seed=not self._seeded)
 
-        # Required data in parallel; the status (units, thresholds, version) is
-        # slow-changing and follows the details schedule.
-        results = await asyncio.gather(
+        # Everything in one round trip; each part keeps its own error policy
+        # (entries / devicestatus required, status / profile cached, treatments
         # optional except for auth).
+        entries_raw, ds_raw, _, _, treatments = await asyncio.gather(
             self._async_fetch_required(session, ENTRIES_PATH),
             self._async_fetch_required(session, ds_path),
-            self._async_fetch_required(session, STATUS_PATH) if status_due else _none(),
+            self._async_fetch_status(session, now),
+            self._async_fetch_profile(session, now),
+            self._async_fetch_treatments(session, now),
         )
-        entries_raw, ds_raw, status_raw = results
-        if status_due:
-            self._status = status_raw if isinstance(status_raw, dict) else {}
-            self._record_success("status", now, slow=True)
-        profile_raw = await self._async_fetch_profile(session, now)
+        self._seeded = True
 
         entries = (
             [e for e in entries_raw if isinstance(e, dict)] if isinstance(entries_raw, list) else []
         )
         ds_rows = [r for r in ds_raw if isinstance(r, dict)] if isinstance(ds_raw, list) else []
         ds_list = self._remember_rows(ds_rows)
-
-        treatments = await self._async_fetch_treatments(session, now)
 
         # Parsing resolves the profile timezone (tzdata file I/O), so keep it
         # off the event loop.
@@ -316,7 +340,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
             self._status or {},
             entries,
             ds_list,
-            profile_raw,
+            self._profile,
             treatments,
             now,
             dt_util.get_default_time_zone(),
@@ -335,18 +359,14 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         }
 
 
-async def _none() -> None:
-    return None
-
-
 def _parse(
     status: dict[str, Any],
     entries: list[dict[str, Any]],
     ds_list: list[dict[str, Any]],
-    profile: Any,
+    profile: object,
     treatments: list[dict[str, Any]],
     now: datetime,
-    default_tz: Any,
+    default_tz: tzinfo,
 ) -> NightscoutData:
     return parse_nightscout_payload(
         status, entries, ds_list, profile, treatments, now, default_tz=default_tz
