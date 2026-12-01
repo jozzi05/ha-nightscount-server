@@ -29,7 +29,7 @@ jobs:
         run: pytest
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright does not support ubuntu-latest (26.04) yet
     permissions:
       contents: read
       actions: write
