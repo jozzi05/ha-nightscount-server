@@ -18,15 +18,15 @@ A **Home Assistant integration for [Nightscout](https://nightscout.github.io/)**
   - insulin required, autosens ratio, ISF used by the algorithm (dynamic ISF when enabled)
 - **Basal:** current rate (temp basal or scheduled) and minutes left on the temp basal.
 - **Profile values scheduled right now:** ISF, carb ratio, targets, insulin action time. An active AAPS **Profile Switch** (percentage, timeshift) is applied the way Nightscout applies it.
-- **Temporary target**, including Loop / Trio **overrides** (target range and insulin needs factor).
+- **Temporary target**, including Loop and Trio **overrides** (target range and insulin needs factor where the app uploads them). A running temporary target is shown first, then a running override.
 - **Treatments:** last bolus and last carbs (amount and time), last announcement.
 - **Device ages:** infusion site / pod change, CGM sensor start, insulin and pump battery change. Useful for "change your site" reminders.
 - **Pump and phone:** reservoir, pump battery, uploader (phone) battery, pump status.
 - **Your Nightscout alarm thresholds** as sensors, so Home Assistant alerts match Nightscout.
 - **Lovelace card** with glucose, trend, delta, IOB and COB, and a visual editor: [docs/lovelace-examples.md](docs/lovelace-examples.md).
-- UI setup, no YAML. Polls the Nightscout REST API (API secret optional); asks for a new secret in the UI if Nightscout starts rejecting it.
+- UI setup, no YAML. Polls the Nightscout REST API (read-only access token or API secret, optional); asks for new credentials in the UI if Nightscout starts rejecting them.
 
-Requires **Home Assistant 2024.11** or newer.
+Requires **Home Assistant 2024.12** or newer.
 
 ## Installation (HACS)
 
@@ -42,7 +42,7 @@ Or manually:
 ## Quick setup
 
 1. **Nightscout URL** — same base URL you use in the browser (with `https://`). For a local server without TLS, enable **Allow insecure HTTP**.
-2. **API secret** — only if your Nightscout requires it for API access; otherwise leave blank.
+2. **Access token or API secret** — only if your Nightscout is not readable without logging in; otherwise leave blank. The integration only reads, so a token is the safer choice: in Nightscout open **Admin tools**, add a subject with the role **readable**, and paste its access token. The API secret works too (it is sent hashed, as uploaders send it).
 3. After adding the integration, open **Configure** on the Nightscout card to adjust:
    - **Polling interval** (30–300 seconds; default 60): glucose, IOB, loop, bolus and temp basal.
    - **Details refresh interval** (1–60 minutes; default 10): profile, site / sensor / insulin / battery changes and announcements. Lower it if those look out of date; raise it to send fewer requests to Nightscout.
@@ -55,8 +55,8 @@ Entity IDs use the key below (for example `sensor.<host>_iob`); the friendly nam
 
 A sensor is **unavailable** when Nightscout does not have the value, and in these cases:
 
-- **Nightscout cannot be reached** (or rejects the secret): every sensor goes unavailable until a poll works again.
-- **Old data is not shown as current.** Glucose, delta and trend go unavailable when the newest reading is older than **15 minutes**; `last_reading` stays available with attribute `stale: true`. IOB, COB, loop, prediction, reservoir, pump and uploader values go unavailable when their newest Nightscout status is older than **15 minutes** (for example when the phone is off); `loop_last_run` stays available with `stale: true`. Times come from Nightscout's server where it provides them, so a phone with a wrong clock does not keep old data "fresh". Treatments dated in the future (extended carbs, scheduled targets) are ignored until their time.
+- **Nightscout cannot be reached** (or rejects the credentials): every sensor goes unavailable until a poll works again.
+- **Old data is not shown as current.** Glucose, delta and trend go unavailable when the newest reading is older than **15 minutes**; `last_reading` stays available with attribute `stale: true`. They also go unavailable when the CGM sends a status code instead of a reading (Nightscout values below 39, for example during sensor warm-up); `last_reading` then has attribute `status_code`. 39 itself is the CGM's "LOW" and is shown as glucose. IOB, COB, loop, prediction, reservoir, pump and uploader values go unavailable when their newest Nightscout status is older than **15 minutes** (for example when the phone is off); `loop_last_run` stays available with `stale: true`. Nightscout's server receipt time is used when the uploader stores one (AAPS with NSClient v3); other uploaders depend on the phone clock. A status whose loop result is itself older than 15 minutes is not current either, even if it was uploaded just now. Treatments dated in the future (extended carbs, scheduled targets) are ignored until their time.
 - Without live pump data, `basal_current` falls back to the profile schedule and the last Temp Basal treatment (pumps end a temp basal on their own). `temp_basal_remaining` is `0` when no temp basal is running and unavailable when that is unknown.
 - `temp_target` stays available with state *unknown* when no temporary target or override is running (attribute `active: false`).
 
@@ -124,7 +124,7 @@ More examples: [docs/automations.md](docs/automations.md).
 
 **Does it write to Nightscout?** No. It only reads.
 
-**How many requests does it make?** At the defaults: 6 small requests per poll (every 60 s) for glucose, recent device status, temp target, temp basal, last bolus and last carbs, plus 9 every 10 minutes for the profile, status, device changes, announcements and Profile Switch. Raise either interval in the options to send fewer.
+**How many requests does it make?** At the defaults: 7 small requests per poll (every 60 s) for glucose, recent device status, temp target, override, temp basal, last bolus and last carbs, plus 9 every 10 minutes for the profile, status, device changes, announcements and Profile Switch. Raise either interval in the options to send fewer.
 
 **Is the official Home Assistant Nightscout integration the same?** No. The built-in integration exposes glucose only. This one adds IOB, COB, loop, basal, profile and treatment sensors.
 
@@ -139,7 +139,7 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-URL and Nightscout payload parsing tests run with **pytest** alone (`pip install pytest pytest-asyncio`). Tests that exercise config-flow helpers need **Home Assistant** installed; without it, `tests/test_validate_input.py` is skipped automatically. Develop on **Python 3.14** (pinned in `.tool-versions` and CI), the version current Home Assistant runs on. The integration itself must work on Python 3.12+ (Home Assistant 2024.11+); CI checks that with the Home Assistant-free tests. Lint with `ruff check .` and type-check with `mypy` (both run in CI).
+URL and Nightscout payload parsing tests run with **pytest** alone (`pip install pytest pytest-asyncio`). Tests that need **Home Assistant** skip themselves when it is not installed. Develop on **Python 3.14** (pinned in `.tool-versions` and CI), the version current Home Assistant runs on. The integration itself must work on Python 3.12+ (Home Assistant 2024.12+); CI runs the whole suite against Home Assistant 2024.12 on Python 3.12. Lint with `ruff check .` and type-check with `mypy` (both run in CI).
 
 ## License and disclaimer
 
