@@ -13,6 +13,7 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -99,6 +100,90 @@ SENSOR_STARTED_DESCRIPTION = SensorEntityDescription(
 )
 
 
+# --- Extended sensors (values in NightscoutData.values) --------------------
+
+# Keys whose value is a glucose value in the Nightscout display unit.
+GLUCOSE_VALUE_KEYS = frozenset(
+    {
+        "eventual_bg",
+        "predicted_min",
+        "predicted_max",
+        "algorithm_target",
+        "profile_target_low",
+        "profile_target_high",
+        "temp_target",
+        "threshold_low",
+        "threshold_target_low",
+        "threshold_target_high",
+        "threshold_high",
+    }
+)
+# Keys in glucose unit per unit of insulin.
+ISF_KEYS = frozenset({"algorithm_isf", "profile_isf"})
+# Keys that stay available (state unknown) when there is no value, because "none"
+# is meaningful (no temp target running).
+ALWAYS_AVAILABLE_KEYS = frozenset({"temp_target"})
+
+_M = SensorStateClass.MEASUREMENT
+_TS = SensorDeviceClass.TIMESTAMP
+_DIAG = EntityCategory.DIAGNOSTIC
+
+EXTENDED_DESCRIPTIONS: tuple[SensorEntityDescription, ...] = (
+    # IOB split (total stays on the existing ``iob`` sensor)
+    SensorEntityDescription(key="iob_bolus", translation_key="iob_bolus", native_unit_of_measurement="U", suggested_display_precision=2, state_class=_M),
+    SensorEntityDescription(key="iob_basal", translation_key="iob_basal", native_unit_of_measurement="U", suggested_display_precision=2, state_class=_M),
+    # CGM
+    SensorEntityDescription(key="trend", translation_key="trend"),
+    SensorEntityDescription(key="cgm_device", translation_key="cgm_device", entity_category=_DIAG),
+    # Loop / algorithm
+    SensorEntityDescription(key="loop_last_run", translation_key="loop_last_run", device_class=_TS),
+    SensorEntityDescription(key="eventual_bg", translation_key="eventual_bg", state_class=_M),
+    SensorEntityDescription(key="predicted_min", translation_key="predicted_min", state_class=_M),
+    SensorEntityDescription(key="predicted_max", translation_key="predicted_max", state_class=_M),
+    SensorEntityDescription(key="insulin_required", translation_key="insulin_required", native_unit_of_measurement="U", suggested_display_precision=2, state_class=_M),
+    SensorEntityDescription(key="sensitivity_ratio", translation_key="sensitivity_ratio", suggested_display_precision=2, state_class=_M),
+    SensorEntityDescription(key="algorithm_isf", translation_key="algorithm_isf", suggested_display_precision=1, state_class=_M),
+    SensorEntityDescription(key="algorithm_target", translation_key="algorithm_target", state_class=_M),
+    # Basal
+    SensorEntityDescription(key="basal_current", translation_key="basal_current", native_unit_of_measurement="U/h", suggested_display_precision=2, state_class=_M),
+    SensorEntityDescription(key="basal_scheduled", translation_key="basal_scheduled", native_unit_of_measurement="U/h", suggested_display_precision=2, state_class=_M),
+    SensorEntityDescription(key="temp_basal_remaining", translation_key="temp_basal_remaining", native_unit_of_measurement=UnitOfTime.MINUTES, device_class=SensorDeviceClass.DURATION, state_class=_M),
+    # Profile (scheduled now)
+    SensorEntityDescription(key="profile_isf", translation_key="profile_isf", suggested_display_precision=1),
+    SensorEntityDescription(key="profile_carb_ratio", translation_key="profile_carb_ratio", native_unit_of_measurement="g/U", suggested_display_precision=1),
+    SensorEntityDescription(key="profile_target_low", translation_key="profile_target_low"),
+    SensorEntityDescription(key="profile_target_high", translation_key="profile_target_high"),
+    SensorEntityDescription(key="profile_dia", translation_key="profile_dia", native_unit_of_measurement=UnitOfTime.HOURS, entity_category=_DIAG),
+    SensorEntityDescription(key="temp_target", translation_key="temp_target"),
+    # Treatments
+    SensorEntityDescription(key="last_bolus", translation_key="last_bolus", native_unit_of_measurement="U", suggested_display_precision=2),
+    SensorEntityDescription(key="last_bolus_at", translation_key="last_bolus_at", device_class=_TS),
+    SensorEntityDescription(key="last_carbs", translation_key="last_carbs", native_unit_of_measurement="g"),
+    SensorEntityDescription(key="last_carbs_at", translation_key="last_carbs_at", device_class=_TS),
+    SensorEntityDescription(key="insulin_changed", translation_key="insulin_changed", device_class=_TS),
+    SensorEntityDescription(key="pump_battery_changed", translation_key="pump_battery_changed", device_class=_TS),
+    SensorEntityDescription(key="last_announcement", translation_key="last_announcement"),
+    # Devices
+    SensorEntityDescription(key="uploader_battery", translation_key="uploader_battery", native_unit_of_measurement=PERCENTAGE, device_class=SensorDeviceClass.BATTERY, state_class=_M),
+    SensorEntityDescription(key="pump_status", translation_key="pump_status", entity_category=_DIAG),
+    # Nightscout thresholds
+    SensorEntityDescription(key="threshold_low", translation_key="threshold_low", entity_category=_DIAG),
+    SensorEntityDescription(key="threshold_target_low", translation_key="threshold_target_low", entity_category=_DIAG),
+    SensorEntityDescription(key="threshold_target_high", translation_key="threshold_target_high", entity_category=_DIAG),
+    SensorEntityDescription(key="threshold_high", translation_key="threshold_high", entity_category=_DIAG),
+)
+
+
+def _extended_value_fn(key: str) -> Callable[[NightscoutData], StateType | datetime]:
+    return lambda d: d.values.get(key)
+
+
+def _extended_avail_fn(key: str) -> Callable[[NightscoutData], bool]:
+    if key in ALWAYS_AVAILABLE_KEYS:
+        return lambda d: True
+    return lambda d: d.values.get(key) is not None
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -146,6 +231,11 @@ async def async_setup_entry(
         ),
     ]
 
+    specs.extend(
+        (desc, _extended_value_fn(desc.key), _extended_avail_fn(desc.key))
+        for desc in EXTENDED_DESCRIPTIONS
+    )
+
     async_add_entities(
         NightscoutSensor(coordinator, entry, desc, value_fn, avail_fn)
         for desc, value_fn, avail_fn in specs
@@ -156,6 +246,8 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
     """Representation of a Nightscout sensor."""
 
     _attr_has_entity_name = True
+    # The algorithm's reason text changes every loop run; keep it out of history.
+    _unrecorded_attributes = frozenset({"reason"})
 
     def __init__(
         self,
@@ -182,8 +274,10 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
         if data is None:
             return self.entity_description.native_unit_of_measurement
         key = self.entity_description.key
-        if key in ("glucose", "delta"):
+        if key in ("glucose", "delta") or key in GLUCOSE_VALUE_KEYS:
             return data.glucose_unit
+        if key in ISF_KEYS:
+            return f"{data.glucose_unit}/U"
         return self.entity_description.native_unit_of_measurement
 
     @property
@@ -197,6 +291,8 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
             return 1 if data.glucose_unit == "mmol/L" else 0
         if key == "delta":
             return 2 if data.glucose_unit == "mmol/L" else 1
+        if key in GLUCOSE_VALUE_KEYS:
+            return 1 if data.glucose_unit == "mmol/L" else 0
         return self.entity_description.suggested_display_precision
 
     @property
@@ -217,10 +313,12 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Extra attributes for glucose."""
+        """Extra attributes (glucose direction / raw value, or per-sensor details)."""
         data = self.coordinator.data
-        if data is None or self.entity_description.key != "glucose":
+        if data is None:
             return {}
+        if self.entity_description.key != "glucose":
+            return dict(data.attributes.get(self.entity_description.key, {}))
         attrs: dict[str, Any] = {}
         if data.direction:
             attrs[ATTR_DIRECTION] = data.direction

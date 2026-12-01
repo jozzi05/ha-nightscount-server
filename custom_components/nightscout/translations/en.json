@@ -41,7 +41,7 @@
         "name": "Glucose delta"
       },
       "iob": {
-        "name": "Insulin on board"
+        "name": "Insulin on board (total)"
       },
       "cob": {
         "name": "Carbs on board"
@@ -63,6 +63,108 @@
       },
       "sensor_started": {
         "name": "Sensor started"
+      },
+      "iob_bolus": {
+        "name": "Insulin on board (boluses)"
+      },
+      "iob_basal": {
+        "name": "Insulin on board (net basal)"
+      },
+      "trend": {
+        "name": "Glucose trend"
+      },
+      "cgm_device": {
+        "name": "CGM device"
+      },
+      "loop_last_run": {
+        "name": "Loop last run"
+      },
+      "eventual_bg": {
+        "name": "Eventual glucose"
+      },
+      "predicted_min": {
+        "name": "Predicted low (60 min)"
+      },
+      "predicted_max": {
+        "name": "Predicted high (60 min)"
+      },
+      "insulin_required": {
+        "name": "Insulin required"
+      },
+      "sensitivity_ratio": {
+        "name": "Sensitivity ratio"
+      },
+      "algorithm_isf": {
+        "name": "Insulin sensitivity (algorithm)"
+      },
+      "algorithm_target": {
+        "name": "Glucose target (algorithm)"
+      },
+      "basal_current": {
+        "name": "Basal rate (current)"
+      },
+      "basal_scheduled": {
+        "name": "Basal rate (scheduled)"
+      },
+      "temp_basal_remaining": {
+        "name": "Temp basal remaining"
+      },
+      "profile_isf": {
+        "name": "Insulin sensitivity (profile)"
+      },
+      "profile_carb_ratio": {
+        "name": "Carb ratio (profile)"
+      },
+      "profile_target_low": {
+        "name": "Target low (profile)"
+      },
+      "profile_target_high": {
+        "name": "Target high (profile)"
+      },
+      "profile_dia": {
+        "name": "Insulin action time (profile)"
+      },
+      "temp_target": {
+        "name": "Temporary target"
+      },
+      "last_bolus": {
+        "name": "Last bolus"
+      },
+      "last_bolus_at": {
+        "name": "Last bolus time"
+      },
+      "last_carbs": {
+        "name": "Last carbs"
+      },
+      "last_carbs_at": {
+        "name": "Last carbs time"
+      },
+      "insulin_changed": {
+        "name": "Insulin / reservoir changed"
+      },
+      "pump_battery_changed": {
+        "name": "Pump battery changed"
+      },
+      "last_announcement": {
+        "name": "Last announcement"
+      },
+      "uploader_battery": {
+        "name": "Uploader battery"
+      },
+      "pump_status": {
+        "name": "Pump status"
+      },
+      "threshold_low": {
+        "name": "Low alarm threshold"
+      },
+      "threshold_target_low": {
+        "name": "Target range low"
+      },
+      "threshold_target_high": {
+        "name": "Target range high"
+      },
+      "threshold_high": {
+        "name": "High alarm threshold"
       }
     }
   }
