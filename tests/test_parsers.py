@@ -1,8 +1,6 @@
 """Tests for Nightscout payload parsing."""
 
-from datetime import datetime, timezone
-
-UTC = timezone.utc
+from datetime import UTC, datetime
 
 from custom_components.nightscout.parsers import (
     MMOL_CONVERSION,
@@ -24,9 +22,9 @@ def test_glucose_mgdl_and_delta_from_two_entries() -> None:
     ]
     data = parse_nightscout_payload(status, entries, [], [])
     assert data.glucose_unit == "mg/dL"
-    assert data.glucose == 120.0
-    assert data.delta == 2.0
-    assert data.raw_mgdl == 120.0
+    assert data.cgm.glucose == 120.0
+    assert data.cgm.delta == 2.0
+    assert data.cgm.raw_mgdl == 120.0
     assert data.nightscout_version == "14.2"
 
 
@@ -36,7 +34,7 @@ def test_glucose_mmol_conversion() -> None:
     data = parse_nightscout_payload(status, entries, [], [])
     assert data.glucose_unit == "mmol/L"
     expected = round(180 / MMOL_CONVERSION, 1)
-    assert data.glucose == expected
+    assert data.cgm.glucose == expected
 
 
 def test_iob_cob_from_openaps() -> None:
@@ -48,7 +46,7 @@ def test_iob_cob_from_openaps() -> None:
         }
     ]
     data = parse_nightscout_payload(status, [], ds, [])
-    assert data.iob == 1.25
+    assert data.iob.total == 1.25
     assert data.cob == 15.0
 
 
@@ -94,7 +92,7 @@ def test_parse_payload_prefers_site_change_treatment_over_devicestatus() -> None
         }
     ]
     data = parse_nightscout_payload(status, [], ds, [], treatments)
-    assert data.cannula_changed_at == latest_site_change_from_treatments(treatments)
+    assert data.treatments.cannula_changed_at == latest_site_change_from_treatments(treatments)
 
 
 def test_last_reading_timestamp() -> None:
@@ -103,7 +101,7 @@ def test_last_reading_timestamp() -> None:
     ms = int(ts.timestamp() * 1000)
     entries = [{"type": "sgv", "sgv": 100, "date": ms}]
     data = parse_nightscout_payload(status, entries, [], [])
-    assert data.last_reading_at == ts
+    assert data.cgm.last_reading_at == ts
 
 
 def test_sensor_start_from_treatments_picks_latest_start_or_change() -> None:
@@ -122,5 +120,5 @@ def test_treatment_timestamps_without_devicestatus() -> None:
         {"eventType": "Sensor Start", "created_at": "2024-01-01T09:30:00Z"},
     ]
     data = parse_nightscout_payload(status, [], [], [], treatments)
-    assert data.cannula_changed_at == datetime(2024, 1, 3, 10, 0, 0, tzinfo=UTC)
-    assert data.sensor_started_at == datetime(2024, 1, 1, 9, 30, 0, tzinfo=UTC)
+    assert data.treatments.cannula_changed_at == datetime(2024, 1, 3, 10, 0, 0, tzinfo=UTC)
+    assert data.treatments.sensor_started_at == datetime(2024, 1, 1, 9, 30, 0, tzinfo=UTC)

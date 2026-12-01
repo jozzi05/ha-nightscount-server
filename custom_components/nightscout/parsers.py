@@ -1,105 +1,191 @@
-"""Pure parsing logic for Nightscout API payloads (no Home Assistant imports)."""
+"""Pure parsing logic for Nightscout API payloads (no Home Assistant imports).
+
+``parse_nightscout_payload`` turns the raw REST responses into a typed
+``NightscoutData``. It is split into one builder per area (CGM, loop, basal,
+profile, treatments, devices, thresholds); each builder is a pure function of
+its inputs and is unit tested on its own.
+
+Glucose values are stored in the Nightscout display unit (``glucose_unit``).
+"""
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-try:
-    from datetime import UTC, datetime, timedelta
-except ImportError:
-    from datetime import datetime, timedelta, timezone
-
-    UTC = timezone.utc
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 MMOL_CONVERSION = 18.0182
+# Epoch values above this are milliseconds, below it seconds.
+EPOCH_MS_THRESHOLD = 1e12
+# Pump "age" fields above this many minutes (~2 years) are treated as garbage.
+MAX_AGE_MINUTES = 1e6
+
+JsonDict = dict[str, Any]
+Predicate = Callable[[JsonDict], bool]
 
 
-def parse_iso_dt(value: Any) -> datetime | None:
-    """Parse Nightscout-style date fields to UTC datetime."""
-    if value is None:
+# --- Generic helpers --------------------------------------------------------
+
+
+def parse_iso_dt(value: object) -> datetime | None:
+    """Parse Nightscout-style date fields (epoch s/ms or ISO string) to UTC."""
+    if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        sec = float(value) / 1000.0 if value > 1e12 else float(value)
+        if not math.isfinite(value):
+            return None
+        sec = float(value) / 1000.0 if value > EPOCH_MS_THRESHOLD else float(value)
         return datetime.fromtimestamp(sec, tz=UTC)
     if isinstance(value, str):
         try:
-            raw = value.replace("Z", "+00:00")
-            dt = datetime.fromisoformat(raw)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=UTC)
-            return dt.astimezone(UTC)
-        except (ValueError, TypeError):
+            dt = datetime.fromisoformat(value)  # handles "Z" on Python 3.11+
+        except ValueError:
             return None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC)
     return None
 
 
-def _get_nested(data: dict[str, Any], *keys: str | int, default: Any = None) -> Any:
+def _num(value: object) -> float | None:
+    """Finite float from a number or numeric string; ``None`` otherwise."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        result = float(value)
+    elif isinstance(value, str):
+        try:
+            result = float(value)
+        except ValueError:
+            return None
+    else:
+        return None
+    return result if math.isfinite(result) else None
+
+
+def _dict(value: object) -> JsonDict:
+    """``value`` if it is a dict, else an empty dict (for safe ``.get`` chains)."""
+    return value if isinstance(value, dict) else {}
+
+
+def _get_nested(data: JsonDict, *keys: str) -> Any:
     cur: Any = data
     for key in keys:
         if not isinstance(cur, dict):
-            return default
+            return None
         cur = cur.get(key)
-        if cur is None:
-            return default
     return cur
 
 
-def _entry_sort_ts(entry: dict[str, Any]) -> float:
-    d = entry.get("date")
-    if isinstance(d, (int, float)):
-        return float(d)
-    ds = entry.get("dateString")
-    dt = parse_iso_dt(ds)
+def _first_num(data: JsonDict, paths: Iterable[tuple[str, ...]]) -> float | None:
+    for path in paths:
+        value = _num(_get_nested(data, *path))
+        if value is not None:
+            return value
+    return None
+
+
+def _str(value: object) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _unit_is_mmol(unit: object) -> bool:
+    return "mmol" in str(unit or "").lower()
+
+
+def to_display_bg(value: object, mmol: bool, *, source_mmol: bool = False) -> float | None:
+    """Convert a glucose value (mg/dL unless ``source_mmol``) to the display unit."""
+    v = _num(value)
+    if v is None:
+        return None
+    if source_mmol and not mmol:
+        v *= MMOL_CONVERSION
+    elif not source_mmol and mmol:
+        v /= MMOL_CONVERSION
+    return round(v, 1) if mmol else round(v, 0)
+
+
+def _settings(status: JsonDict) -> JsonDict:
+    return _dict(status.get("settings"))
+
+
+def units_mmol(status: JsonDict) -> bool:
+    return _unit_is_mmol(_settings(status).get("units"))
+
+
+# --- Entries (CGM) ----------------------------------------------------------
+
+
+def _entry_sort_ts(entry: JsonDict) -> float:
+    d = _num(entry.get("date"))
+    if d is not None:
+        return d
+    dt = parse_iso_dt(entry.get("dateString"))
     return dt.timestamp() * 1000 if dt else 0.0
 
 
-def entry_timestamp(entry: dict[str, Any]) -> datetime | None:
-    dt = parse_iso_dt(entry.get("dateString"))
-    if dt:
-        return dt
-    d = entry.get("date")
-    return parse_iso_dt(d)
+def entry_timestamp(entry: JsonDict) -> datetime | None:
+    return parse_iso_dt(entry.get("dateString")) or parse_iso_dt(entry.get("date"))
 
 
-def first_sgv_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def first_sgv_entries(entries: list[JsonDict]) -> list[JsonDict]:
     sgv = [e for e in entries if str(e.get("type", "")).lower() == "sgv"]
     sgv.sort(key=_entry_sort_ts, reverse=True)
     return sgv
 
 
-def iob_from_openaps(openaps: dict[str, Any]) -> float | None:
-    for path in (
-        ("iob", "iob"),
-        ("iob", "iobWithTempBasal"),
-        ("enacted", "iob"),
-        ("suggested", "iob"),
-    ):
-        v = _get_nested(openaps, *path)
-        if isinstance(v, (int, float)):
-            return float(v)
-    return None
+@dataclass(frozen=True, slots=True)
+class CgmData:
+    """Latest CGM reading."""
+
+    glucose: float | None = None
+    raw_mgdl: float | None = None
+    delta: float | None = None
+    direction: str | None = None
+    last_reading_at: datetime | None = None
+    device: str | None = None
 
 
-def cob_from_openaps(openaps: dict[str, Any]) -> float | None:
-    for path in (
-        ("cob", "cob"),
-        ("enacted", "COB"),
-        ("enacted", "cob"),
-        ("suggested", "COB"),
-        ("suggested", "cob"),
-    ):
-        v = _get_nested(openaps, *path)
-        if isinstance(v, (int, float)):
-            return float(v)
-    return None
+def build_cgm(entries: list[JsonDict], mmol: bool) -> CgmData:
+    sgv_entries = first_sgv_entries(entries)
+    if not sgv_entries:
+        return CgmData()
+    latest = sgv_entries[0]
+    raw_mgdl = _num(latest.get("sgv"))
+    glucose = to_display_bg(raw_mgdl, mmol)
+
+    delta: float | None = None
+    raw_delta = _num(latest.get("delta"))
+    if raw_delta is not None:
+        delta = round(raw_delta / MMOL_CONVERSION, 2) if mmol else raw_delta
+    elif len(sgv_entries) >= 2 and raw_mgdl is not None:
+        prev = _num(sgv_entries[1].get("sgv"))
+        if prev is not None:
+            diff = raw_mgdl - prev
+            delta = round(diff / MMOL_CONVERSION, 2) if mmol else round(diff, 1)
+
+    return CgmData(
+        glucose=glucose,
+        raw_mgdl=raw_mgdl,
+        delta=delta,
+        direction=_str(latest.get("direction")),
+        last_reading_at=entry_timestamp(latest),
+        device=_str(latest.get("device")),
+    )
 
 
-def devicestatus_sort_ts(row: dict[str, Any]) -> float:
+# --- Devicestatus -----------------------------------------------------------
+
+
+def devicestatus_sort_ts(row: JsonDict) -> float:
     for key in ("created_at", "date"):
         v = row.get(key)
-        if isinstance(v, (int, float)):
-            return float(v) / 1000.0 if v > 1e12 else float(v)
+        n = _num(v) if not isinstance(v, str) else None
+        if n is not None:
+            return n / 1000.0 if n > EPOCH_MS_THRESHOLD else n
         if isinstance(v, str):
             dt = parse_iso_dt(v)
             if dt:
@@ -107,93 +193,450 @@ def devicestatus_sort_ts(row: dict[str, Any]) -> float:
     return 0.0
 
 
-def latest_devicestatus_payload(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if not rows:
-        return None
-    rows.sort(key=devicestatus_sort_ts, reverse=True)
-    return rows[0]
+def latest_row(rows: Iterable[JsonDict], predicate: Predicate) -> JsonDict | None:
+    """Newest devicestatus row matching ``predicate`` (uploaders may interleave)."""
+    matching = [r for r in rows if isinstance(r, dict) and predicate(r)]
+    return max(matching, key=devicestatus_sort_ts, default=None)
 
 
-def parse_pump_battery_percent(devicestatus: dict[str, Any]) -> float | None:
-    pump = devicestatus.get("pump")
-    if isinstance(pump, dict):
-        bat = pump.get("battery")
-        if isinstance(bat, dict):
-            pct = bat.get("percent")
-            if isinstance(pct, (int, float)):
-                return float(pct)
-        pct = pump.get("batteryPercent") or pump.get("battery_percent")
-        if isinstance(pct, (int, float)):
-            return float(pct)
-    # ``uploaderBattery`` is the phone / uploader, not the pump: see parse_uploader_battery.
-    return None
+@dataclass(frozen=True, slots=True)
+class DeviceStatusRows:
+    """Newest devicestatus row for each kind of data."""
+
+    openaps: JsonDict | None = None
+    loop: JsonDict | None = None
+    pump: JsonDict | None = None
+    uploader_row: JsonDict | None = None
+    latest_row: JsonDict | None = None
 
 
-def parse_uploader_battery(devicestatus: dict[str, Any]) -> float | None:
+def split_devicestatus(rows: list[JsonDict]) -> DeviceStatusRows:
+    loop_row = latest_row(
+        rows, lambda r: isinstance(r.get("openaps"), dict) or isinstance(r.get("loop"), dict)
+    )
+    pump_row = latest_row(rows, lambda r: isinstance(r.get("pump"), dict))
+    openaps = _dict(loop_row.get("openaps")) if loop_row else {}
+    loop = _dict(loop_row.get("loop")) if loop_row else {}
+    return DeviceStatusRows(
+        openaps=openaps or None,
+        loop=loop or None,
+        pump=_dict(pump_row.get("pump")) if pump_row else None,
+        uploader_row=latest_row(rows, lambda r: parse_uploader_battery(r) is not None),
+        latest_row=latest_row(rows, lambda r: True),
+    )
+
+
+def iob_from_openaps(openaps: JsonDict) -> float | None:
+    return _first_num(
+        openaps,
+        (("iob", "iob"), ("iob", "iobWithTempBasal"), ("enacted", "iob"), ("suggested", "iob")),
+    )
+
+
+def cob_from_openaps(openaps: JsonDict) -> float | None:
+    return _first_num(
+        openaps,
+        (
+            ("cob", "cob"),
+            ("enacted", "COB"),
+            ("enacted", "cob"),
+            ("suggested", "COB"),
+            ("suggested", "cob"),
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class IobParts:
+    """Insulin on board in units.
+
+    * ``total``: everything still active = bolus + basal. This is the value
+      AAPS / Trio / Loop show as "IOB" and the Nightscout IOB pill shows.
+    * ``basal``: *net* insulin from temp basals relative to the scheduled
+      basal (oref ``basaliob``). Negative after a low temp or suspend.
+    * ``bolus``: total minus basal (all boluses, including SMBs).
+
+    Loop only publishes the total.
+    """
+
+    total: float | None = None
+    bolus: float | None = None
+    basal: float | None = None
+
+
+def parse_iob_parts(openaps: JsonDict | None, loop: JsonDict | None) -> IobParts:
+    total: float | None = None
+    basal: float | None = None
+    if openaps:
+        total = iob_from_openaps(openaps)
+        basal = _num(_get_nested(openaps, "iob", "basaliob"))
+    if total is None and loop:
+        total = _num(_get_nested(loop, "iob", "iob"))
+    bolus = round(total - basal, 3) if total is not None and basal is not None else None
+    return IobParts(total=total, bolus=bolus, basal=basal)
+
+
+def parse_cob(openaps: JsonDict | None, loop: JsonDict | None) -> float | None:
+    cob = cob_from_openaps(openaps) if openaps else None
+    if cob is None and loop:
+        cob = _num(_get_nested(loop, "cob", "cob"))
+    return cob
+
+
+def parse_pump_battery_percent(devicestatus: JsonDict) -> float | None:
+    """Battery reported by the pump itself (never the uploader phone)."""
+    pump = _dict(devicestatus.get("pump"))
+    pct = _num(_get_nested(pump, "battery", "percent"))
+    if pct is not None:
+        return pct
+    return _num(pump.get("batteryPercent")) or _num(pump.get("battery_percent"))
+
+
+def parse_uploader_battery(devicestatus: JsonDict) -> float | None:
     """Battery of the uploader device (phone running AAPS / Loop / xDrip+)."""
-    upload = devicestatus.get("uploaderBattery")
-    if isinstance(upload, (int, float)):
-        return float(upload)
-    upl = devicestatus.get("uploader")
-    if isinstance(upl, dict) and isinstance(upl.get("battery"), (int, float)):
-        return float(upl["battery"])
-    return None
+    pct = _num(devicestatus.get("uploaderBattery"))
+    if pct is not None:
+        return pct
+    return _num(_get_nested(devicestatus, "uploader", "battery"))
 
 
-def parse_reservoir(devicestatus: dict[str, Any]) -> float | None:
-    pump = devicestatus.get("pump")
-    if isinstance(pump, dict):
-        res = pump.get("reservoir")
-        if isinstance(res, (int, float)):
-            return float(res)
-        ext = pump.get("extended")
-        if isinstance(ext, dict):
-            res = ext.get("reservoir") or ext.get("Reservoir")
-            if isinstance(res, (int, float)):
-                return float(res)
-    return None
+def parse_reservoir(devicestatus: JsonDict) -> float | None:
+    pump = _dict(devicestatus.get("pump"))
+    res = _num(pump.get("reservoir"))
+    if res is not None:
+        return res
+    ext = _dict(pump.get("extended"))
+    return _num(ext.get("reservoir")) or _num(ext.get("Reservoir"))
 
 
-def parse_cannula_timestamp(devicestatus: dict[str, Any]) -> datetime | None:
+def _age_to_timestamp(pump: JsonDict, minutes: object) -> datetime | None:
+    age = _num(minutes)
+    clock = parse_iso_dt(pump.get("clock"))
+    if age is None or clock is None or not 0 < age < MAX_AGE_MINUTES:
+        return None
+    return clock - timedelta(minutes=age)
+
+
+def parse_cannula_timestamp(devicestatus: JsonDict) -> datetime | None:
     """Infer last infusion site change time from devicestatus pump payload.
 
     We intentionally do **not** use generic pump.status timestamps or bolus times:
-    those update on every uplink and look like \"now\", which caused the cannula
+    those update on every uplink and look like "now", which caused the cannula
     sensor to drift every poll.
     """
-    pump = devicestatus.get("pump")
-    if isinstance(pump, dict):
-        ext = pump.get("extended")
-        if isinstance(ext, dict):
-            for key in ("cannulaAge", "CannulaAge", "siteAge", "SiteAge"):
-                raw = ext.get(key)
-                if isinstance(raw, (int, float)) and 0 < raw < 1e6:
-                    clk = parse_iso_dt(pump.get("clock"))
-                    if clk:
-                        return clk - timedelta(minutes=float(raw))
-            # Explicit cannula-only fields (avoid generic Timestamp — often bolus/uplink time).
-            for key in ("lastCannulaChange", "LastCannulaChange", "cannulaTimestamp"):
-                dt = parse_iso_dt(ext.get(key))
-                if dt:
-                    return dt
+    pump = _dict(devicestatus.get("pump"))
+    ext = _dict(pump.get("extended"))
+    for key in ("cannulaAge", "CannulaAge", "siteAge", "SiteAge"):
+        dt = _age_to_timestamp(pump, ext.get(key))
+        if dt:
+            return dt
+    # Explicit cannula-only fields (avoid generic Timestamp — often bolus/uplink time).
+    for key in ("lastCannulaChange", "LastCannulaChange", "cannulaTimestamp"):
+        dt = parse_iso_dt(ext.get(key))
+        if dt:
+            return dt
     return None
 
 
+def parse_sensor_timestamp(devicestatus: JsonDict) -> datetime | None:
+    pump = _dict(devicestatus.get("pump"))
+    ext = _dict(pump.get("extended"))
+    for key in ("sensorAge", "SensorAge"):
+        dt = _age_to_timestamp(pump, ext.get(key))
+        if dt:
+            return dt
+    return parse_iso_dt(ext.get("sensorStart") or ext.get("SensorStart"))
+
+
+@dataclass(frozen=True, slots=True)
+class DeviceData:
+    reservoir: float | None = None
+    pump_battery: float | None = None
+    pump_status: str | None = None
+    uploader_battery: float | None = None
+    uploader_charging: bool | None = None
+    uploader_device: str | None = None
+    uploader_app: str | None = None
+
+
+def build_devices(rows: DeviceStatusRows) -> DeviceData:
+    pump = rows.pump or {}
+    status = pump.get("status")
+    pump_status = _str(status.get("status")) if isinstance(status, dict) else _str(status)
+    pump_doc = {"pump": pump}
+    up = rows.uploader_row or {}
+    charging = up.get("isCharging")
+    return DeviceData(
+        reservoir=parse_reservoir(pump_doc) if rows.pump else None,
+        pump_battery=parse_pump_battery_percent(pump_doc) if rows.pump else None,
+        pump_status=pump_status,
+        uploader_battery=parse_uploader_battery(up) if up else None,
+        uploader_charging=charging if isinstance(charging, bool) else None,
+        uploader_device=_str(up.get("device")),
+        uploader_app=_str(up.get("app")),
+    )
+
+
+# --- Loop / algorithm -------------------------------------------------------
+
+PREDICTION_HORIZON_MIN = 60
+PREDICTION_STEP_MIN = 5
+# Curves oref (AAPS / Trio / OpenAPS) publishes in ``predBGs``. ZT ("zero temp")
+# is a what-if curve, not a forecast, so it is left out of min/max.
+OREF_PREDICTION_CURVES = ("IOB", "COB", "UAM")
+REASON_MAX_LEN = 1000
+
+
+def _result_time(result: JsonDict) -> datetime | None:
+    return parse_iso_dt(result.get("timestamp") or result.get("deliverAt"))
+
+
+def _oref_result(openaps: JsonDict) -> JsonDict | None:
+    """Most recent of ``suggested`` / ``enacted``."""
+    results = [r for r in (openaps.get("suggested"), openaps.get("enacted")) if isinstance(r, dict)]
+    epoch = datetime.min.replace(tzinfo=UTC)
+    return max(results, key=lambda r: _result_time(r) or epoch, default=None)
+
+
+def loop_last_run(openaps: JsonDict | None, loop: JsonDict | None) -> datetime | None:
+    times: list[datetime] = []
+    if openaps:
+        for key in ("suggested", "enacted"):
+            dt = _result_time(_dict(openaps.get(key)))
+            if dt:
+                times.append(dt)
+    if loop:
+        dt = parse_iso_dt(loop.get("timestamp"))
+        if dt:
+            times.append(dt)
+    return max(times, default=None)
+
+
+@dataclass(frozen=True, slots=True)
+class Prediction:
+    """Forecast extremes (mg/dL) within the horizon."""
+
+    low: float
+    low_in_minutes: int
+    low_curve: str
+    high: float
+    high_in_minutes: int
+    high_curve: str
+    curves: tuple[str, ...]
+
+
+def _curve_points(values: object, horizon_min: int) -> list[tuple[int, float]]:
+    """``(minutes_from_now, mg/dL)`` pairs; minutes follow the list position."""
+    if not isinstance(values, list):
+        return []
+    points: list[tuple[int, float]] = []
+    for index, raw in enumerate(values):
+        minutes = index * PREDICTION_STEP_MIN
+        if minutes > horizon_min:
+            break
+        value = _num(raw)
+        if value is not None:
+            points.append((minutes, value))
+    return points
+
+
+def prediction_summary(
+    openaps: JsonDict | None,
+    loop: JsonDict | None,
+    horizon_min: int = PREDICTION_HORIZON_MIN,
+) -> Prediction | None:
+    curves: dict[str, list[tuple[int, float]]] = {}
+    if openaps:
+        pred = _dict(_dict(_oref_result(openaps)).get("predBGs"))
+        for name in OREF_PREDICTION_CURVES:
+            points = _curve_points(pred.get(name), horizon_min)
+            if points:
+                curves[name] = points
+    if not curves and loop:
+        points = _curve_points(_get_nested(loop, "predicted", "values"), horizon_min)
+        if points:
+            curves["Loop"] = points
+    if not curves:
+        return None
+    low_curve, low_points = min(curves.items(), key=lambda kv: min(v for _, v in kv[1]))
+    high_curve, high_points = max(curves.items(), key=lambda kv: max(v for _, v in kv[1]))
+    low_at, low = min(low_points, key=lambda p: p[1])
+    high_at, high = max(high_points, key=lambda p: p[1])
+    return Prediction(
+        low=low,
+        low_in_minutes=low_at,
+        low_curve=low_curve,
+        high=high,
+        high_in_minutes=high_at,
+        high_curve=high_curve,
+        curves=tuple(sorted(curves)),
+    )
+
+
+def eventual_bg(openaps: JsonDict | None, loop: JsonDict | None) -> float | None:
+    if openaps:
+        value = _num(_dict(_oref_result(openaps)).get("eventualBG"))
+        if value is not None:
+            return value
+    if loop:
+        values = _get_nested(loop, "predicted", "values")
+        if isinstance(values, list) and values:
+            return _num(values[-1])
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class LoopData:
+    """Closed-loop algorithm output. Glucose values in display units."""
+
+    last_run: datetime | None = None
+    algorithm: str | None = None
+    reason: str | None = None
+    eventual_bg: float | None = None
+    predicted_low: float | None = None
+    predicted_high: float | None = None
+    prediction: Prediction | None = None
+    insulin_required: float | None = None
+    sensitivity_ratio: float | None = None
+    isf: float | None = None
+    target: float | None = None
+
+
+def build_loop(openaps: JsonDict | None, loop: JsonDict | None, mmol: bool) -> LoopData:
+    result = _oref_result(openaps) if openaps else None
+    reason = None
+    if result:
+        reason = _str(result.get("reason"))
+    elif loop:
+        reason = _str(loop.get("failureReason"))
+    prediction = prediction_summary(openaps, loop)
+    res = result or {}
+    isf = _num(res.get("variable_sens"))
+    if isf is None:
+        isf = _num(res.get("ISF"))
+    return LoopData(
+        last_run=loop_last_run(openaps, loop),
+        algorithm=_str(res.get("algorithm")),
+        reason=reason[:REASON_MAX_LEN] if reason else None,
+        eventual_bg=to_display_bg(eventual_bg(openaps, loop), mmol),
+        predicted_low=to_display_bg(prediction.low, mmol) if prediction else None,
+        predicted_high=to_display_bg(prediction.high, mmol) if prediction else None,
+        prediction=prediction,
+        insulin_required=_num(res.get("insulinReq")),
+        sensitivity_ratio=_num(res.get("sensitivityRatio")),
+        isf=to_display_bg(isf, mmol),
+        target=to_display_bg(res.get("targetBG"), mmol),
+    )
+
+
+# --- Profile ----------------------------------------------------------------
+
+
+def _latest_profile_doc(profile_payload: object) -> JsonDict | None:
+    if isinstance(profile_payload, list):
+        docs = [p for p in profile_payload if isinstance(p, dict)]
+        return max(docs, key=lambda p: _num(p.get("mills")) or 0.0, default=None)
+    return profile_payload if isinstance(profile_payload, dict) else None
+
+
+def parse_active_profile(profile_payload: object, status: JsonDict) -> str | None:
+    doc = _latest_profile_doc(profile_payload)
+    if doc:
+        name = _str(doc.get("defaultProfile") or doc.get("defaultprofile"))
+        if name:
+            return name
+    settings = _settings(status)
+    return _str(settings.get("profile") or settings.get("defaultProfile"))
+
+
+def _slot_start(slot: JsonDict) -> int | None:
+    start = _num(slot.get("timeAsSeconds"))
+    if start is not None:
+        return int(start)
+    try:
+        hh, mm = str(slot.get("time", "")).split(":")[:2]
+        return int(hh) * 3600 + int(mm) * 60
+    except ValueError:
+        return None
+
+
+def schedule_value(schedule: object, seconds: int) -> float | None:
+    """Value active ``seconds`` after local midnight in a Nightscout schedule."""
+    if not isinstance(schedule, list):
+        return None
+    slots: list[tuple[int, float]] = []
+    for slot in schedule:
+        if not isinstance(slot, dict):
+            continue
+        start, value = _slot_start(slot), _num(slot.get("value"))
+        if start is not None and value is not None and start <= seconds:
+            slots.append((start, value))
+    return max(slots)[1] if slots else None
+
+
+@dataclass(frozen=True, slots=True)
+class ProfileData:
+    """Values scheduled in the active profile right now, in display units."""
+
+    basal: float | None = None
+    isf: float | None = None
+    carb_ratio: float | None = None
+    target_low: float | None = None
+    target_high: float | None = None
+    dia: float | None = None
+
+
+def build_profile(profile_payload: object, now: datetime, mmol: bool) -> ProfileData:
+    doc = _latest_profile_doc(profile_payload)
+    if not doc:
+        return ProfileData()
+    name = doc.get("defaultProfile") or doc.get("defaultprofile")
+    store = _dict(_dict(doc.get("store")).get(name)) if isinstance(name, str) else {}
+    if not store:
+        return ProfileData()
+    try:
+        tz = ZoneInfo(store["timezone"]) if store.get("timezone") else UTC
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
+        tz = UTC
+    local = now.astimezone(tz)
+    secs = local.hour * 3600 + local.minute * 60 + local.second
+    src_mmol = _unit_is_mmol(store.get("units") or doc.get("units"))
+
+    def bg(key: str) -> float | None:
+        return to_display_bg(schedule_value(store.get(key), secs), mmol, source_mmol=src_mmol)
+
+    return ProfileData(
+        basal=schedule_value(store.get("basal"), secs),
+        isf=bg("sens"),
+        carb_ratio=schedule_value(store.get("carbratio"), secs),
+        target_low=bg("target_low"),
+        target_high=bg("target_high"),
+        dia=_num(store.get("dia")),
+    )
+
+
+# --- Treatments -------------------------------------------------------------
+
 SITE_CHANGE_EVENT_TYPES = frozenset(
-    {
-        "site change",
-        "pump site change",
-        "infusion site change",
-        "cannula change",
-    }
+    {"site change", "pump site change", "infusion site change", "cannula change"}
 )
+SENSOR_START_EVENT_TYPES = frozenset({"sensor start", "sensor change"})
 
 
-def _treatment_datetime(t: dict[str, Any]) -> datetime | None:
+def _event_type(t: JsonDict) -> str:
+    return str(t.get("eventType", "")).strip().lower()
+
+
+def event_type_in(names: Iterable[str]) -> Predicate:
+    wanted = frozenset(n.lower() for n in names)
+    return lambda t: _event_type(t) in wanted
+
+
+def _treatment_datetime(t: JsonDict) -> datetime | None:
     """Event time of a treatment (``mills``/``date`` ms, else ISO strings)."""
     for key in ("mills", "date"):
         v = t.get(key)
-        if isinstance(v, (int, float)):
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
             return parse_iso_dt(v)
     for key in ("created_at", "timestamp", "dateString"):
         dt = parse_iso_dt(t.get(key))
@@ -202,713 +645,331 @@ def _treatment_datetime(t: dict[str, Any]) -> datetime | None:
     return None
 
 
-def _treatment_event_millis(t: dict[str, Any]) -> float:
-    m = t.get("mills")
-    if isinstance(m, (int, float)):
-        return float(m)
+def _treatment_event_millis(t: JsonDict) -> float:
     dt = _treatment_datetime(t)
     return dt.timestamp() * 1000.0 if dt else 0.0
 
 
-def _is_site_change_treatment(t: dict[str, Any]) -> bool:
-    et = str(t.get("eventType", "")).strip().lower()
-    if et in SITE_CHANGE_EVENT_TYPES:
-        return True
-    if "site change" in et:
-        return True
-    return False
-
-
-def latest_site_change_from_treatments(treatments: list[dict[str, Any]]) -> datetime | None:
-    """Return timestamp of the most recent Nightscout treatment that marks a site change."""
-    candidates = [t for t in treatments if isinstance(t, dict) and _is_site_change_treatment(t)]
-    if not candidates:
-        return None
-    candidates.sort(key=_treatment_event_millis, reverse=True)
-    return _treatment_datetime(candidates[0])
-
-
-SENSOR_START_EVENT_TYPES = frozenset({"sensor start", "sensor change"})
-
-
-def _is_sensor_start_treatment(t: dict[str, Any]) -> bool:
-    et = str(t.get("eventType", "")).strip().lower()
-    return et in SENSOR_START_EVENT_TYPES
-
-
-
-
-def latest_sensor_start_from_treatments(
-    treatments: list[dict[str, Any]],
-) -> datetime | None:
-    """Return timestamp of the most recent Sensor Start / Sensor Change treatment."""
-    candidates = [t for t in treatments if isinstance(t, dict) and _is_sensor_start_treatment(t)]
-    if not candidates:
-        return None
-    candidates.sort(key=_treatment_event_millis, reverse=True)
-    return _treatment_datetime(candidates[0])
-
-
-def parse_sensor_timestamp(devicestatus: dict[str, Any]) -> datetime | None:
-    pump = devicestatus.get("pump")
-    if isinstance(pump, dict):
-        ext = pump.get("extended")
-        if isinstance(ext, dict):
-            for key in ("sensorAge", "SensorAge"):
-                raw = ext.get(key)
-                if isinstance(raw, (int, float)) and raw < 1e6:
-                    clk = parse_iso_dt(pump.get("clock"))
-                    if clk:
-                        return clk - timedelta(minutes=float(raw))
-            ts = ext.get("sensorStart") or ext.get("SensorStart")
-            dt = parse_iso_dt(ts)
-            if dt:
-                return dt
-    return None
-
-
-def parse_active_profile(profile_payload: Any, status: dict[str, Any]) -> str | None:
-    if isinstance(profile_payload, list) and profile_payload:
-        latest = max(profile_payload, key=lambda p: float(p.get("mills", 0) or 0))
-        name = latest.get("defaultProfile") or latest.get("defaultprofile")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-    if isinstance(profile_payload, dict):
-        name = profile_payload.get("defaultProfile") or profile_payload.get("defaultprofile")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-    settings = status.get("settings") if isinstance(status.get("settings"), dict) else {}
-    name = settings.get("profile") or settings.get("defaultProfile")
-    if isinstance(name, str) and name.strip():
-        return name.strip()
-    return None
-
-
-def units_mmol(status: dict[str, Any]) -> bool:
-    settings = status.get("settings") if isinstance(status.get("settings"), dict) else {}
-    u = str(settings.get("units", "")).lower()
-    return "mmol" in u
-
-
-# --- Generic helpers for the extended sensors -------------------------------
-
-PREDICTION_HORIZON_MIN = 60
-# Curves oref (AAPS / Trio / OpenAPS) publishes in ``predBGs``. ZT ("zero temp")
-# is a what-if curve, not a forecast, so it is left out of min/max.
-OREF_PREDICTION_CURVES = ("IOB", "COB", "UAM")
-
-
-def _num(value: Any) -> float | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value)
-        except ValueError:
-            return None
-    return None
-
-
-def to_display_bg(value: Any, mmol: bool, source_mmol: bool = False) -> float | None:
-    """Convert a glucose value (mg/dL unless ``source_mmol``) to the display unit."""
-    v = _num(value)
-    if v is None:
-        return None
-    if source_mmol and not mmol:
-        return round(v * MMOL_CONVERSION, 0)
-    if not source_mmol and mmol:
-        return round(v / MMOL_CONVERSION, 1)
-    return round(v, 1) if mmol else round(v, 0)
-
-
-def _unit_is_mmol(unit: Any) -> bool:
-    return "mmol" in str(unit or "").lower()
-
-
-def _latest_row(
-    rows: list[dict[str, Any]], predicate: Any
-) -> dict[str, Any] | None:
-    """Newest devicestatus row matching ``predicate`` (uploaders may interleave)."""
-    best: dict[str, Any] | None = None
-    best_ts = -1.0
-    for row in rows:
-        if isinstance(row, dict) and predicate(row):
-            ts = devicestatus_sort_ts(row)
-            if ts > best_ts:
-                best, best_ts = row, ts
-    return best
-
-
-def _latest_treatment(
-    treatments: list[dict[str, Any]], predicate: Any
-) -> dict[str, Any] | None:
+def latest_treatment(treatments: Iterable[JsonDict], predicate: Predicate) -> JsonDict | None:
     candidates = [t for t in treatments if isinstance(t, dict) and predicate(t)]
-    if not candidates:
-        return None
-    return max(candidates, key=_treatment_event_millis)
+    return max(candidates, key=_treatment_event_millis, default=None)
 
 
-def _event_type_is(*names: str) -> Any:
-    wanted = {n.lower() for n in names}
-    return lambda t: str(t.get("eventType", "")).strip().lower() in wanted
-
-
-# --- IOB / COB --------------------------------------------------------------
-
-
-def parse_iob_parts(
-    openaps: dict[str, Any] | None, loop: dict[str, Any] | None
-) -> tuple[float | None, float | None, float | None]:
-    """Return (total, bolus, basal) IOB in units.
-
-    * total: everything still active = bolus IOB + basal IOB. This is the value
-      AAPS / Trio / Loop show as "IOB" and Nightscout shows in its IOB pill.
-    * basal: *net* insulin from temp basals relative to the scheduled basal
-      (oref ``basaliob``). It is negative after a low temp or suspend.
-    * bolus: total minus basal (all boluses, including SMBs).
-    Loop only publishes the total.
-    """
-    total: float | None = None
-    basal: float | None = None
-    if isinstance(openaps, dict):
-        total = iob_from_openaps(openaps)
-        basal = _num(_get_nested(openaps, "iob", "basaliob"))
-    if total is None and isinstance(loop, dict):
-        total = _num(_get_nested(loop, "iob", "iob"))
-    bolus = None
-    if total is not None and basal is not None:
-        bolus = round(total - basal, 3)
-    return total, bolus, basal
-
-
-# --- Loop / algorithm -------------------------------------------------------
-
-
-def _oref_result(openaps: dict[str, Any]) -> dict[str, Any] | None:
-    """Most recent of ``suggested`` / ``enacted``."""
-    best: dict[str, Any] | None = None
-    best_ts = -1.0
-    for key in ("suggested", "enacted"):
-        r = openaps.get(key)
-        if isinstance(r, dict):
-            dt = parse_iso_dt(r.get("timestamp") or r.get("deliverAt"))
-            ts = dt.timestamp() if dt else 0.0
-            if ts > best_ts:
-                best, best_ts = r, ts
-    return best
-
-
-def loop_last_run(openaps: dict[str, Any] | None, loop: dict[str, Any] | None) -> datetime | None:
-    times: list[datetime] = []
-    if isinstance(openaps, dict):
-        for key in ("suggested", "enacted"):
-            r = openaps.get(key)
-            if isinstance(r, dict):
-                dt = parse_iso_dt(r.get("timestamp") or r.get("deliverAt"))
-                if dt:
-                    times.append(dt)
-    if isinstance(loop, dict):
-        dt = parse_iso_dt(loop.get("timestamp"))
-        if dt:
-            times.append(dt)
-    return max(times) if times else None
-
-
-def prediction_summary(
-    openaps: dict[str, Any] | None,
-    loop: dict[str, Any] | None,
-    horizon_min: int = PREDICTION_HORIZON_MIN,
-) -> dict[str, Any] | None:
-    """Min / max forecast (mg/dL) within ``horizon_min`` minutes, 5-minute steps."""
-    steps = horizon_min // 5 + 1
-    curves: dict[str, list[float]] = {}
-    if isinstance(openaps, dict):
-        result = _oref_result(openaps) or {}
-        pred = result.get("predBGs")
-        if isinstance(pred, dict):
-            for name in OREF_PREDICTION_CURVES:
-                vals = pred.get(name)
-                if isinstance(vals, list):
-                    nums = [float(v) for v in vals[:steps] if _num(v) is not None]
-                    if nums:
-                        curves[name] = nums
-    if not curves and isinstance(loop, dict):
-        vals = _get_nested(loop, "predicted", "values")
-        if isinstance(vals, list):
-            nums = [float(v) for v in vals[:steps] if _num(v) is not None]
-            if nums:
-                curves["Loop"] = nums
-    if not curves:
-        return None
-    low_curve, low_vals = min(curves.items(), key=lambda kv: min(kv[1]))
-    high_curve, high_vals = max(curves.items(), key=lambda kv: max(kv[1]))
-    low = min(low_vals)
-    high = max(high_vals)
-    return {
-        "min": low,
-        "min_in_minutes": low_vals.index(low) * 5,
-        "min_curve": low_curve,
-        "max": high,
-        "max_in_minutes": high_vals.index(high) * 5,
-        "max_curve": high_curve,
-        "curves": sorted(curves),
-    }
-
-
-def eventual_bg(openaps: dict[str, Any] | None, loop: dict[str, Any] | None) -> float | None:
-    if isinstance(openaps, dict):
-        result = _oref_result(openaps)
-        if result:
-            v = _num(result.get("eventualBG"))
-            if v is not None:
-                return v
-    if isinstance(loop, dict):
-        vals = _get_nested(loop, "predicted", "values")
-        if isinstance(vals, list) and vals:
-            return _num(vals[-1])
-    return None
-
-
-# --- Basal ------------------------------------------------------------------
-
-
-def _profile_store(profile_payload: Any) -> tuple[dict[str, Any] | None, str | None]:
-    doc: Any = None
-    if isinstance(profile_payload, list) and profile_payload:
-        doc = max(profile_payload, key=lambda p: float(p.get("mills", 0) or 0))
-    elif isinstance(profile_payload, dict):
-        doc = profile_payload
-    if not isinstance(doc, dict):
-        return None, None
-    name = doc.get("defaultProfile") or doc.get("defaultprofile")
-    store = doc.get("store")
-    if isinstance(store, dict) and isinstance(name, str) and isinstance(store.get(name), dict):
-        return store[name], doc.get("units") or store[name].get("units")
-    return None, None
-
-
-def _schedule_value(schedule: Any, seconds: int) -> float | None:
-    """Value active at ``seconds`` after local midnight in a Nightscout schedule."""
-    if not isinstance(schedule, list):
-        return None
-    current: float | None = None
-    best_start = -1
-    for slot in schedule:
-        if not isinstance(slot, dict):
-            continue
-        start = slot.get("timeAsSeconds")
-        if not isinstance(start, (int, float)):
-            t = str(slot.get("time", ""))
-            try:
-                hh, mm = t.split(":")[:2]
-                start = int(hh) * 3600 + int(mm) * 60
-            except ValueError:
-                continue
-        if best_start < start <= seconds:
-            v = _num(slot.get("value"))
-            if v is not None:
-                current, best_start = v, int(start)
-    return current
-
-
-def profile_now(profile_payload: Any, now: datetime) -> dict[str, Any]:
-    """Scheduled values from the active Nightscout profile at ``now``."""
-    store, units = _profile_store(profile_payload)
-    if not store:
-        return {}
-    tz_name = store.get("timezone")
-    try:
-        local = now.astimezone(ZoneInfo(tz_name)) if tz_name else now
-    except (ZoneInfoNotFoundError, ValueError):
-        local = now
-    secs = local.hour * 3600 + local.minute * 60 + local.second
-    return {
-        "basal": _schedule_value(store.get("basal"), secs),
-        "isf": _schedule_value(store.get("sens"), secs),
-        "carb_ratio": _schedule_value(store.get("carbratio"), secs),
-        "target_low": _schedule_value(store.get("target_low"), secs),
-        "target_high": _schedule_value(store.get("target_high"), secs),
-        "dia": _num(store.get("dia")),
-        "units_mmol": _unit_is_mmol(store.get("units") or units),
-    }
-
-
-def temp_basal_now(
-    pump: dict[str, Any] | None,
-    openaps: dict[str, Any] | None,
-    loop: dict[str, Any] | None,
-    treatments: list[dict[str, Any]],
-    now: datetime,
-) -> dict[str, Any] | None:
-    """Active temp basal: ``{"rate": U/h, "remaining": min, "source": ...}``.
-
-    Returns ``{"rate": None, "remaining": 0}`` when we know no temp is running.
-    """
-    ext = pump.get("extended") if isinstance(pump, dict) else None
-    if isinstance(ext, dict) and ("BaseBasalRate" in ext or "TempBasalAbsoluteRate" in ext):
-        rate = _num(ext.get("TempBasalAbsoluteRate"))
-        rem = _num(ext.get("TempBasalRemaining"))
-        if rate is None:
-            return {"rate": None, "remaining": 0, "source": "pump"}
-        return {"rate": rate, "remaining": rem, "source": "pump"}
-
-    candidates: list[tuple[datetime, float | None, float | None, str]] = []
-    t = _latest_treatment(treatments, _event_type_is("Temp Basal"))
-    if t:
-        dt = _treatment_datetime(t)
-        rate = _num(t.get("absolute"))
-        if rate is None:
-            rate = _num(t.get("rate"))
-        if dt:
-            candidates.append((dt, rate, _num(t.get("duration")), "treatments"))
-    for name, src in (("enacted", openaps), ("enacted", loop)):
-        r = src.get(name) if isinstance(src, dict) else None
-        if isinstance(r, dict):
-            dt = parse_iso_dt(r.get("timestamp"))
-            rate = _num(r.get("rate"))
-            if dt and rate is not None:
-                candidates.append((dt, rate, _num(r.get("duration")), "loop"))
-    if not candidates:
-        return None
-    start, rate, duration, source = max(candidates, key=lambda c: c[0])
-    if duration is None or rate is None:
-        return None
-    remaining = duration - (now - start).total_seconds() / 60.0
-    if remaining <= 0:
-        return {"rate": None, "remaining": 0, "source": source}
-    return {"rate": rate, "remaining": round(remaining), "source": source}
-
-
-# --- Treatments -------------------------------------------------------------
-
-
-def latest_event_time(treatments: list[dict[str, Any]], *event_types: str) -> datetime | None:
-    t = _latest_treatment(treatments, _event_type_is(*event_types))
+def _latest_time(treatments: Iterable[JsonDict], predicate: Predicate) -> datetime | None:
+    t = latest_treatment(treatments, predicate)
     return _treatment_datetime(t) if t else None
 
 
-def last_bolus(treatments: list[dict[str, Any]]) -> dict[str, Any] | None:
-    t = _latest_treatment(treatments, lambda x: (_num(x.get("insulin")) or 0) > 0)
-    if not t:
+def _is_site_change_treatment(t: JsonDict) -> bool:
+    et = _event_type(t)
+    return et in SITE_CHANGE_EVENT_TYPES or "site change" in et
+
+
+def latest_site_change_from_treatments(treatments: list[JsonDict]) -> datetime | None:
+    """Timestamp of the most recent treatment that marks a site change."""
+    return _latest_time(treatments, _is_site_change_treatment)
+
+
+def latest_sensor_start_from_treatments(treatments: list[JsonDict]) -> datetime | None:
+    """Timestamp of the most recent Sensor Start / Sensor Change treatment."""
+    return _latest_time(treatments, event_type_in(SENSOR_START_EVENT_TYPES))
+
+
+def _has_positive(key: str) -> Predicate:
+    return lambda t: (_num(t.get(key)) or 0.0) > 0
+
+
+@dataclass(frozen=True, slots=True)
+class Bolus:
+    amount: float
+    at: datetime | None
+    event_type: str | None
+    bolus_type: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class Carbs:
+    amount: float
+    at: datetime | None
+    event_type: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class TempTarget:
+    """Running temporary target, display units."""
+
+    value: float
+    target_bottom: float | None
+    target_top: float | None
+    reason: str | None
+    started_at: datetime
+    ends_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Announcement:
+    text: str | None
+    at: datetime | None
+    entered_by: str | None
+
+
+def last_bolus(treatments: list[JsonDict]) -> Bolus | None:
+    t = latest_treatment(treatments, _has_positive("insulin"))
+    amount = _num(t.get("insulin")) if t else None
+    if t is None or amount is None:
         return None
-    return {
-        "amount": _num(t.get("insulin")),
-        "at": _treatment_datetime(t),
-        "event_type": t.get("eventType"),
-        "bolus_type": t.get("type"),
-    }
+    return Bolus(amount, _treatment_datetime(t), _str(t.get("eventType")), _str(t.get("type")))
 
 
-def last_carbs(treatments: list[dict[str, Any]]) -> dict[str, Any] | None:
-    t = _latest_treatment(treatments, lambda x: (_num(x.get("carbs")) or 0) > 0)
-    if not t:
+def last_carbs(treatments: list[JsonDict]) -> Carbs | None:
+    t = latest_treatment(treatments, _has_positive("carbs"))
+    amount = _num(t.get("carbs")) if t else None
+    if t is None or amount is None:
         return None
-    return {
-        "amount": _num(t.get("carbs")),
-        "at": _treatment_datetime(t),
-        "event_type": t.get("eventType"),
-    }
+    return Carbs(amount, _treatment_datetime(t), _str(t.get("eventType")))
 
 
-def active_temp_target(
-    treatments: list[dict[str, Any]], now: datetime, mmol: bool
-) -> dict[str, Any] | None:
-    """Running temporary target (duration 0 = cancel), or None."""
-    t = _latest_treatment(treatments, _event_type_is("Temporary Target"))
+def active_temp_target(treatments: list[JsonDict], now: datetime, mmol: bool) -> TempTarget | None:
+    """Running temporary target (a duration of 0 cancels), or ``None``."""
+    t = latest_treatment(treatments, event_type_in(["Temporary Target"]))
     if not t:
         return None
     start = _treatment_datetime(t)
-    duration = _num(t.get("duration")) or 0
-    if not start or duration <= 0:
+    duration = _num(t.get("duration")) or 0.0
+    if start is None or duration <= 0:
         return None
     end = start + timedelta(minutes=duration)
     if now >= end:
         return None
     src_mmol = _unit_is_mmol(t.get("units"))
-    bottom = to_display_bg(t.get("targetBottom"), mmol, src_mmol)
-    top = to_display_bg(t.get("targetTop"), mmol, src_mmol)
-    if bottom is None and top is None:
+    bottom = to_display_bg(t.get("targetBottom"), mmol, source_mmol=src_mmol)
+    top = to_display_bg(t.get("targetTop"), mmol, source_mmol=src_mmol)
+    known = [v for v in (bottom, top) if v is not None]
+    if not known:
         return None
-    value = top if bottom is None else bottom if top is None else (bottom + top) / 2
-    return {
-        "value": round(value, 1) if mmol else round(value, 0),
-        "target_bottom": bottom,
-        "target_top": top,
-        "reason": t.get("reason"),
-        "started_at": start,
-        "ends_at": end,
-    }
+    mean = sum(known) / len(known)
+    return TempTarget(
+        value=round(mean, 1) if mmol else round(mean, 0),
+        target_bottom=bottom,
+        target_top=top,
+        reason=_str(t.get("reason")),
+        started_at=start,
+        ends_at=end,
+    )
 
 
-def last_announcement(treatments: list[dict[str, Any]]) -> dict[str, Any] | None:
-    t = _latest_treatment(treatments, _event_type_is("Announcement"))
+def last_announcement(treatments: list[JsonDict]) -> Announcement | None:
+    t = latest_treatment(treatments, event_type_in(["Announcement"]))
     if not t:
         return None
-    notes = str(t.get("notes") or "").strip()
-    return {"text": notes[:255] or None, "at": _treatment_datetime(t), "entered_by": t.get("enteredBy")}
+    notes = _str(t.get("notes"))
+    return Announcement(
+        text=notes[:255] if notes else None,
+        at=_treatment_datetime(t),
+        entered_by=_str(t.get("enteredBy")),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TreatmentData:
+    cannula_changed_at: datetime | None = None
+    sensor_started_at: datetime | None = None
+    insulin_changed_at: datetime | None = None
+    pump_battery_changed_at: datetime | None = None
+    last_bolus: Bolus | None = None
+    last_carbs: Carbs | None = None
+    temp_target: TempTarget | None = None
+    announcement: Announcement | None = None
+
+
+def build_treatments(
+    treatments: list[JsonDict], rows: DeviceStatusRows, now: datetime, mmol: bool
+) -> TreatmentData:
+    # Treatments first; devicestatus pump fields are a fallback for uploaders
+    # that do not log Site Change / Sensor Start treatments.
+    fallback = {"pump": rows.pump} if rows.pump else (rows.latest_row or {})
+    return TreatmentData(
+        cannula_changed_at=latest_site_change_from_treatments(treatments)
+        or parse_cannula_timestamp(fallback),
+        sensor_started_at=latest_sensor_start_from_treatments(treatments)
+        or parse_sensor_timestamp(fallback),
+        insulin_changed_at=_latest_time(treatments, event_type_in(["Insulin Change"])),
+        pump_battery_changed_at=_latest_time(treatments, event_type_in(["Pump Battery Change"])),
+        last_bolus=last_bolus(treatments),
+        last_carbs=last_carbs(treatments),
+        temp_target=active_temp_target(treatments, now, mmol),
+        announcement=last_announcement(treatments),
+    )
+
+
+# --- Basal ------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class TempBasal:
+    """Temp basal state. ``rate`` is ``None`` when we know none is running."""
+
+    rate: float | None
+    remaining: float | None
+    source: str
+
+
+def _temp_from_pump(pump: JsonDict | None) -> TempBasal | None:
+    """AAPS publishes the live temp basal in ``pump.extended``."""
+    ext = _dict(pump.get("extended")) if pump else {}
+    if "BaseBasalRate" not in ext and "TempBasalAbsoluteRate" not in ext:
+        return None
+    rate = _num(ext.get("TempBasalAbsoluteRate"))
+    if rate is None:
+        return TempBasal(rate=None, remaining=0, source="pump")
+    return TempBasal(rate=rate, remaining=_num(ext.get("TempBasalRemaining")), source="pump")
+
+
+def temp_basal_now(
+    pump: JsonDict | None,
+    openaps: JsonDict | None,
+    loop: JsonDict | None,
+    treatments: list[JsonDict],
+    now: datetime,
+) -> TempBasal | None:
+    """Active temp basal from the pump, else the newest treatment / loop enactment."""
+    from_pump = _temp_from_pump(pump)
+    if from_pump:
+        return from_pump
+
+    candidates: list[tuple[datetime, float | None, float | None, str]] = []
+    t = latest_treatment(treatments, event_type_in(["Temp Basal"]))
+    if t:
+        start = _treatment_datetime(t)
+        rate = _num(t.get("absolute"))
+        if rate is None:
+            rate = _num(t.get("rate"))
+        if start:
+            candidates.append((start, rate, _num(t.get("duration")), "treatments"))
+    for source in (openaps, loop):
+        enacted = _dict(source.get("enacted")) if source else {}
+        start = parse_iso_dt(enacted.get("timestamp"))
+        rate = _num(enacted.get("rate"))
+        if start and rate is not None:
+            candidates.append((start, rate, _num(enacted.get("duration")), "loop"))
+    if not candidates:
+        return None
+    start, rate, duration, source_name = max(candidates, key=lambda c: c[0])
+    if duration is None or rate is None:
+        return None
+    remaining = duration - (now - start).total_seconds() / 60.0
+    if remaining <= 0:
+        return TempBasal(rate=None, remaining=0, source=source_name)
+    return TempBasal(rate=rate, remaining=round(remaining), source=source_name)
+
+
+@dataclass(frozen=True, slots=True)
+class BasalData:
+    current: float | None = None
+    scheduled: float | None = None
+    temp_remaining: float | None = None
+    temp_active: bool | None = None
+    source: str | None = None
+
+
+def build_basal(
+    rows: DeviceStatusRows, profile: ProfileData, treatments: list[JsonDict], now: datetime
+) -> BasalData:
+    ext = _dict(rows.pump.get("extended")) if rows.pump else {}
+    scheduled = _num(ext.get("BaseBasalRate"))
+    if scheduled is None:
+        scheduled = profile.basal
+    temp = temp_basal_now(rows.pump, rows.openaps, rows.loop, treatments, now)
+    if temp is None:
+        return BasalData(current=scheduled, scheduled=scheduled)
+    return BasalData(
+        current=temp.rate if temp.rate is not None else scheduled,
+        scheduled=scheduled,
+        temp_remaining=temp.remaining,
+        temp_active=temp.rate is not None,
+        source=temp.source,
+    )
+
+
+# --- Thresholds -------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Thresholds:
+    """Nightscout alarm thresholds, display units."""
+
+    low: float | None = None
+    target_low: float | None = None
+    target_high: float | None = None
+    high: float | None = None
+
+
+def build_thresholds(status: JsonDict, mmol: bool) -> Thresholds:
+    # Nightscout stores thresholds in mg/dL regardless of the display unit.
+    raw = _dict(_settings(status).get("thresholds"))
+    return Thresholds(
+        low=to_display_bg(raw.get("bgLow"), mmol),
+        target_low=to_display_bg(raw.get("bgTargetBottom"), mmol),
+        target_high=to_display_bg(raw.get("bgTargetTop"), mmol),
+        high=to_display_bg(raw.get("bgHigh"), mmol),
+    )
 
 
 # --- Result -----------------------------------------------------------------
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class NightscoutData:
     """Normalized Nightscout data for sensors."""
 
-    glucose: float | None
     glucose_unit: str
-    raw_mgdl: float | None
-    delta: float | None
-    direction: str | None
-    iob: float | None
-    cob: float | None
-    last_reading_at: datetime | None
-    active_profile: str | None
-    reservoir: float | None
-    pump_battery_percent: float | None
-    cannula_changed_at: datetime | None
-    sensor_started_at: datetime | None
-    nightscout_version: str | None
-    # Extended values. ``values`` holds sensor key -> state, ``attributes`` holds
-    # sensor key -> extra state attributes. Glucose-valued entries are already in
-    # ``glucose_unit``.
-    values: dict[str, Any] = field(default_factory=dict)
-    attributes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    nightscout_version: str | None = None
+    active_profile: str | None = None
+    cgm: CgmData = field(default_factory=CgmData)
+    iob: IobParts = field(default_factory=IobParts)
+    cob: float | None = None
+    devices: DeviceData = field(default_factory=DeviceData)
+    loop: LoopData = field(default_factory=LoopData)
+    basal: BasalData = field(default_factory=BasalData)
+    profile: ProfileData = field(default_factory=ProfileData)
+    treatments: TreatmentData = field(default_factory=TreatmentData)
+    thresholds: Thresholds = field(default_factory=Thresholds)
+
+    # Shortcuts kept for the diagnostics / card code paths.
+    @property
+    def glucose(self) -> float | None:
+        return self.cgm.glucose
+
+    @property
+    def last_reading_at(self) -> datetime | None:
+        return self.cgm.last_reading_at
 
 
 def parse_nightscout_payload(
-    status: dict[str, Any],
-    entries_list: list[dict[str, Any]],
-    ds_list: list[dict[str, Any]],
-    profile_raw: Any,
-    treatments_list: list[dict[str, Any]] | None = None,
+    status: JsonDict,
+    entries_list: list[JsonDict],
+    ds_list: list[JsonDict],
+    profile_raw: object,
+    treatments_list: list[JsonDict] | None = None,
     now: datetime | None = None,
 ) -> NightscoutData:
     """Build NightscoutData from raw API JSON."""
-    treatments_list = treatments_list if treatments_list is not None else []
+    treatments = [t for t in (treatments_list or []) if isinstance(t, dict)]
     now = now or datetime.now(tz=UTC)
     mmol = units_mmol(status)
-    sgv_entries = first_sgv_entries(entries_list)
-    values: dict[str, Any] = {}
-    attrs: dict[str, dict[str, Any]] = {}
-
-    raw_mgdl: float | None = None
-    glucose: float | None = None
-    delta: float | None = None
-    direction: str | None = None
-    last_reading_at: datetime | None = None
-
-    if sgv_entries:
-        latest = sgv_entries[0]
-        sgv = latest.get("sgv")
-        if isinstance(sgv, (int, float)):
-            raw_mgdl = float(sgv)
-            glucose = raw_mgdl / MMOL_CONVERSION if mmol else raw_mgdl
-            if mmol:
-                glucose = round(glucose, 1)
-            else:
-                glucose = round(glucose, 0)
-        direction = latest.get("direction") if isinstance(latest.get("direction"), str) else None
-        d = latest.get("delta")
-        if isinstance(d, (int, float)):
-            delta = float(d)
-            if mmol:
-                delta = round(delta / MMOL_CONVERSION, 2)
-        last_reading_at = entry_timestamp(latest)
-
-        if delta is None and len(sgv_entries) >= 2:
-            prev = sgv_entries[1]
-            ps = prev.get("sgv")
-            if isinstance(ps, (int, float)) and raw_mgdl is not None:
-                delta_raw = raw_mgdl - float(ps)
-                delta = delta_raw / MMOL_CONVERSION if mmol else delta_raw
-                if mmol:
-                    delta = round(delta, 2)
-                else:
-                    delta = round(delta, 1)
-
-        values["trend"] = direction
-        dev = latest.get("device")
-        values["cgm_device"] = dev.strip() if isinstance(dev, str) and dev.strip() else None
-
-    # Devicestatus: different uploaders post interleaved rows, so take the newest
-    # row that carries each kind of data.
-    ds_rows = [r for r in ds_list if isinstance(r, dict)]
-    loop_row = _latest_row(
-        ds_rows, lambda r: isinstance(r.get("openaps"), dict) or isinstance(r.get("loop"), dict)
-    )
-    pump_row = _latest_row(ds_rows, lambda r: isinstance(r.get("pump"), dict))
-    uploader_row = _latest_row(ds_rows, lambda r: parse_uploader_battery(r) is not None)
-    ds_row = latest_devicestatus_payload(ds_rows)
-
-    openaps = loop_row.get("openaps") if loop_row else None
-    openaps = openaps if isinstance(openaps, dict) else None
-    loop = loop_row.get("loop") if loop_row else None
-    loop = loop if isinstance(loop, dict) else None
-    pump = pump_row.get("pump") if pump_row else None
-    pump = pump if isinstance(pump, dict) else None
-
-    iob_val, iob_bolus, iob_basal = parse_iob_parts(openaps, loop)
-    values["iob_bolus"] = iob_bolus
-    values["iob_basal"] = iob_basal
-    cob_val: float | None = cob_from_openaps(openaps) if openaps else None
-    if cob_val is None and loop:
-        cob_val = _num(_get_nested(loop, "cob", "cob"))
-
-    reservoir = parse_reservoir(pump_row) if pump_row else None
-    pump_batt = parse_pump_battery_percent(pump_row) if pump_row else None
-
-    if uploader_row:
-        values["uploader_battery"] = parse_uploader_battery(uploader_row)
-        up_attrs: dict[str, Any] = {}
-        if isinstance(uploader_row.get("isCharging"), bool):
-            up_attrs["charging"] = uploader_row["isCharging"]
-        if isinstance(uploader_row.get("device"), str):
-            up_attrs["device"] = uploader_row["device"]
-        if isinstance(uploader_row.get("app"), str):
-            up_attrs["app"] = uploader_row["app"]
-        attrs["uploader_battery"] = up_attrs
-
-    if pump:
-        st = pump.get("status")
-        if isinstance(st, dict) and isinstance(st.get("status"), str):
-            values["pump_status"] = st["status"]
-        elif isinstance(st, str):
-            values["pump_status"] = st
-
-    # Loop / algorithm
-    last_run = loop_last_run(openaps, loop)
-    values["loop_last_run"] = last_run
-    result = _oref_result(openaps) if openaps else None
-    if result:
-        run_attrs: dict[str, Any] = {}
-        for src, dst in (("algorithm", "algorithm"), ("reason", "reason")):
-            if isinstance(result.get(src), str):
-                run_attrs[dst] = result[src][:1000]
-        attrs["loop_last_run"] = run_attrs
-        values["insulin_required"] = _num(result.get("insulinReq"))
-        values["sensitivity_ratio"] = _num(result.get("sensitivityRatio"))
-        values["algorithm_target"] = to_display_bg(result.get("targetBG"), mmol)
-        isf = _num(result.get("variable_sens"))
-        if isf is None:
-            isf = _num(result.get("ISF"))
-        values["algorithm_isf"] = to_display_bg(isf, mmol)
-    elif loop and isinstance(loop.get("failureReason"), str):
-        attrs["loop_last_run"] = {"reason": loop["failureReason"][:1000]}
-
-    values["eventual_bg"] = to_display_bg(eventual_bg(openaps, loop), mmol)
-    pred = prediction_summary(openaps, loop)
-    if pred:
-        values["predicted_min"] = to_display_bg(pred["min"], mmol)
-        values["predicted_max"] = to_display_bg(pred["max"], mmol)
-        attrs["predicted_min"] = {
-            "in_minutes": pred["min_in_minutes"],
-            "curve": pred["min_curve"],
-            "horizon_minutes": PREDICTION_HORIZON_MIN,
-            "curves": pred["curves"],
-        }
-        attrs["predicted_max"] = {
-            "in_minutes": pred["max_in_minutes"],
-            "curve": pred["max_curve"],
-            "horizon_minutes": PREDICTION_HORIZON_MIN,
-            "curves": pred["curves"],
-        }
-
-    # Profile (scheduled values right now)
-    prof = profile_now(profile_raw, now)
-    if prof:
-        p_mmol = prof["units_mmol"]
-        values["profile_isf"] = to_display_bg(prof["isf"], mmol, p_mmol)
-        values["profile_carb_ratio"] = prof["carb_ratio"]
-        values["profile_target_low"] = to_display_bg(prof["target_low"], mmol, p_mmol)
-        values["profile_target_high"] = to_display_bg(prof["target_high"], mmol, p_mmol)
-        values["profile_dia"] = prof["dia"]
-
-    # Basal
-    scheduled = None
-    ext = pump.get("extended") if pump else None
-    if isinstance(ext, dict):
-        scheduled = _num(ext.get("BaseBasalRate"))
-    if scheduled is None and prof:
-        scheduled = prof["basal"]
-    values["basal_scheduled"] = scheduled
-    temp = temp_basal_now(pump, openaps, loop, treatments_list, now)
-    if temp is not None:
-        values["temp_basal_remaining"] = temp["remaining"]
-        current = temp["rate"] if temp["rate"] is not None else scheduled
-        values["basal_current"] = current
-        attrs["basal_current"] = {
-            "temp_basal_active": temp["rate"] is not None,
-            "source": temp["source"],
-        }
-    elif scheduled is not None:
-        values["basal_current"] = scheduled
-
-    # Treatments
-    values["insulin_changed"] = latest_event_time(treatments_list, "Insulin Change")
-    values["pump_battery_changed"] = latest_event_time(treatments_list, "Pump Battery Change")
-    bolus = last_bolus(treatments_list)
-    if bolus:
-        values["last_bolus"] = bolus["amount"]
-        values["last_bolus_at"] = bolus["at"]
-        attrs["last_bolus"] = {
-            k: v for k, v in (("event_type", bolus["event_type"]), ("bolus_type", bolus["bolus_type"]), ("at", bolus["at"])) if v is not None
-        }
-    carbs = last_carbs(treatments_list)
-    if carbs:
-        values["last_carbs"] = carbs["amount"]
-        values["last_carbs_at"] = carbs["at"]
-        attrs["last_carbs"] = {
-            k: v for k, v in (("event_type", carbs["event_type"]), ("at", carbs["at"])) if v is not None
-        }
-    tt = active_temp_target(treatments_list, now, mmol)
-    values["temp_target"] = tt["value"] if tt else None
-    attrs["temp_target"] = (
-        {"active": True, **{k: v for k, v in tt.items() if k != "value"}} if tt else {"active": False}
-    )
-    ann = last_announcement(treatments_list)
-    if ann:
-        values["last_announcement"] = ann["text"]
-        attrs["last_announcement"] = {k: v for k, v in (("at", ann["at"]), ("entered_by", ann["entered_by"])) if v is not None}
-
-    # Nightscout alarm thresholds (always stored in mg/dL)
-    settings = status.get("settings") if isinstance(status.get("settings"), dict) else {}
-    thresholds = settings.get("thresholds") if isinstance(settings.get("thresholds"), dict) else {}
-    for src, key in (
-        ("bgLow", "threshold_low"),
-        ("bgTargetBottom", "threshold_target_low"),
-        ("bgTargetTop", "threshold_target_high"),
-        ("bgHigh", "threshold_high"),
-    ):
-        values[key] = to_display_bg(thresholds.get(src), mmol)
-
-    # Existing cannula / sensor logic: treatments first, devicestatus fallback.
-    cannula_at: datetime | None = latest_site_change_from_treatments(treatments_list)
-    sensor_at: datetime | None = latest_sensor_start_from_treatments(treatments_list)
-    if isinstance(ds_row, dict):
-        cannula_at = cannula_at or parse_cannula_timestamp(pump_row or ds_row)
-        sensor_at = sensor_at or parse_sensor_timestamp(pump_row or ds_row)
-
-    profile_name = parse_active_profile(profile_raw, status)
-    version = status.get("version") if isinstance(status.get("version"), str) else None
-
+    rows = split_devicestatus([r for r in ds_list if isinstance(r, dict)])
+    profile = build_profile(profile_raw, now, mmol)
     return NightscoutData(
-        glucose=glucose,
         glucose_unit="mmol/L" if mmol else "mg/dL",
-        raw_mgdl=raw_mgdl,
-        delta=delta,
-        direction=direction,
-        iob=iob_val,
-        cob=cob_val,
-        last_reading_at=last_reading_at,
-        active_profile=profile_name,
-        reservoir=reservoir,
-        pump_battery_percent=pump_batt,
-        cannula_changed_at=cannula_at,
-        sensor_started_at=sensor_at,
-        nightscout_version=version,
-        values=values,
-        attributes=attrs,
+        nightscout_version=_str(status.get("version")),
+        active_profile=parse_active_profile(profile_raw, status),
+        cgm=build_cgm(entries_list, mmol),
+        iob=parse_iob_parts(rows.openaps, rows.loop),
+        cob=parse_cob(rows.openaps, rows.loop),
+        devices=build_devices(rows),
+        loop=build_loop(rows.openaps, rows.loop, mmol),
+        basal=build_basal(rows, profile, treatments, now),
+        profile=profile,
+        treatments=build_treatments(treatments, rows, now, mmol),
+        thresholds=build_thresholds(status, mmol),
     )
