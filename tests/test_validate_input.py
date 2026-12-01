@@ -61,16 +61,15 @@ async def test_validate_input_invalid_auth() -> None:
     with patch(
         "custom_components.nightscout.config_flow.async_get_clientsession",
         return_value=mock_session,
-    ):
-        with pytest.raises(InvalidAuth):
-            await validate_input(
-                hass,
-                {
-                    CONF_URL: "https://ns.example.com",
-                    CONF_ALLOW_HTTP: False,
-                    CONF_API_SECRET: "wrong",
-                },
-            )
+    ), pytest.raises(InvalidAuth):
+        await validate_input(
+            hass,
+            {
+                CONF_URL: "https://ns.example.com",
+                CONF_ALLOW_HTTP: False,
+                CONF_API_SECRET: "wrong",
+            },
+        )
 
 
 @pytest.mark.asyncio
@@ -81,13 +80,12 @@ async def test_validate_input_http_error() -> None:
     with patch(
         "custom_components.nightscout.config_flow.async_get_clientsession",
         return_value=mock_session,
-    ):
-        with pytest.raises(CannotConnect):
-            await validate_input(
-                hass,
-                {
-                    CONF_URL: "https://ns.example.com",
-                    CONF_ALLOW_HTTP: False,
-                    CONF_API_SECRET: "",
-                },
-            )
+    ), pytest.raises(CannotConnect):
+        await validate_input(
+            hass,
+            {
+                CONF_URL: "https://ns.example.com",
+                CONF_ALLOW_HTTP: False,
+                CONF_API_SECRET: "",
+            },
+        )
