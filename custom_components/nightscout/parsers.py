@@ -318,6 +318,12 @@ def _loop_parts(row: JsonDict | None) -> tuple[JsonDict | None, JsonDict | None]
     return openaps or None, _dict(row.get("loop")) or None
 
 
+def _loop_is_current(row: JsonDict, now: datetime) -> bool:
+    """A row received now can carry an old loop result (queued upload)."""
+    last_run = loop_last_run(*_loop_parts(row))
+    return last_run is None or _is_current(last_run.timestamp(), now, STALE_AFTER)
+
+
 def _pump_is_current(pump: JsonDict, now: datetime) -> bool:
     """A new row can carry old pump data; ``pump.clock`` says when it was read."""
     clock = parse_iso_dt(pump.get("clock"))
@@ -329,7 +335,7 @@ def split_devicestatus(rows: list[JsonDict], now: datetime) -> DeviceStatusRows:
     not_future = [r for r in rows if devicestatus_sort_ts(r) <= ceiling]
     current = [r for r in not_future if _is_current(devicestatus_sort_ts(r), now, STALE_AFTER)]
 
-    loop_row = latest_row(current, _has_loop)
+    loop_row = latest_row(current, lambda r: _has_loop(r) and _loop_is_current(r, now))
     openaps, loop = _loop_parts(loop_row)
     last_openaps, last_loop = _loop_parts(latest_row(not_future, _has_loop))
 
@@ -737,10 +743,18 @@ SECONDS_PER_DAY = 86400
 MS_PER_HOUR = 3_600_000
 
 
+def _profile_doc_millis(doc: JsonDict) -> float:
+    mills = _num(doc.get("mills"))
+    if mills is not None:
+        return mills
+    start = parse_iso_dt(doc.get("startDate"))
+    return start.timestamp() * 1000 if start else 0.0
+
+
 def _latest_profile_doc(profile_payload: object) -> JsonDict | None:
     if isinstance(profile_payload, list):
         docs = [p for p in profile_payload if isinstance(p, dict)]
-        return max(docs, key=lambda p: _num(p.get("mills")) or 0.0, default=None)
+        return max(docs, key=_profile_doc_millis, default=None)
     return profile_payload if isinstance(profile_payload, dict) else None
 
 
@@ -814,15 +828,23 @@ class _ProfileSource:
     direction: int = -1
 
 
-def _active_profile_switch(treatments: list[JsonDict], now: datetime) -> JsonDict | None:
+def _active_profile_switch(
+    treatments: list[JsonDict], now: datetime, doc: JsonDict | None
+) -> JsonDict | None:
     """Newest Profile Switch that has started and is permanent (duration 0)
-    or still running; an expired temporary switch falls back to an older one."""
+    or still running; an expired temporary switch falls back to an older one.
+
+    As in Nightscout, switches made before the profile document was saved
+    no longer apply.
+    """
+    doc_start = _profile_doc_millis(doc) if doc else 0.0
     switches = [
         t
         for t in treatments
         if _event_type(t) == "profile switch"
         and (start := _treatment_datetime(t)) is not None
         and start <= now
+        and _treatment_event_millis(t) >= doc_start
     ]
     switches.sort(key=_treatment_event_millis, reverse=True)
     for switch in switches:
@@ -873,8 +895,8 @@ def _store_units_mmol(store: JsonDict, doc: JsonDict | None, display_mmol: bool)
     unit = store.get("units") or (doc or {}).get("units")
     if unit:
         return _unit_is_mmol(unit)
-    target = schedule_value(store.get("target_low"), 0) or schedule_value(
-        store.get("target_high"), 0
+    target = _first_not_none(
+        schedule_value(store.get("target_low"), 0), schedule_value(store.get("target_high"), 0)
     )
     guess = _looks_mmol(target)
     return display_mmol if guess is None else guess
@@ -901,7 +923,7 @@ def build_profile(
     default_tz: tzinfo = UTC,
 ) -> ProfileData:
     doc = _latest_profile_doc(profile_payload)
-    switch = _active_profile_switch(treatments or [], now)
+    switch = _active_profile_switch(treatments or [], now, doc)
     source = _profile_source(doc, switch)
     if source is None:
         return ProfileData()

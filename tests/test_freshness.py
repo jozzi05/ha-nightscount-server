@@ -110,6 +110,15 @@ def test_new_row_with_old_pump_reading_is_not_current() -> None:
     assert data.devices.reservoir is None
 
 
+def test_new_row_with_old_loop_result_is_not_current() -> None:
+    """A queued upload arrives now, but the loop ran an hour ago."""
+    suggested = {"timestamp": iso(ago(hours=1)), "IOB": 1.0}
+    row = {"created_at": iso(NOW), "openaps": {"suggested": suggested, "iob": {"iob": 1.0}}}
+    data = parse_nightscout_payload({}, [], [row], [], [], NOW)
+    assert data.iob.total is None
+    assert (data.loop.last_run, data.loop.stale) == (ago(hours=1), True)
+
+
 def test_empty_openaps_row_does_not_hide_older_real_row() -> None:
     real = _loop_row(created_at=iso(ago(minutes=4)))
     empty = {"created_at": iso(ago(minutes=1)), "openaps": {}}

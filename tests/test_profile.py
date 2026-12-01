@@ -80,6 +80,21 @@ def test_expired_temporary_switch_falls_back_to_older_permanent_one() -> None:
     assert p.name == "Sport"
 
 
+def test_switch_before_the_profile_document_no_longer_applies() -> None:
+    """As in Nightscout: saving the profile again ends older switches."""
+    saved = [{**PROFILE[0], "mills": ms(ago(days=1))}]
+    old = _switch(profile="Sport", created_at=iso(ago(days=3)), duration=0)
+    assert build_profile(saved, NOW, mmol=False, treatments=[old]).name == "Main"
+    newer = _switch(profile="Sport", duration=0)
+    assert build_profile(saved, NOW, mmol=False, treatments=[newer]).name == "Sport"
+
+
+def test_profile_document_with_only_start_date() -> None:
+    old = {"mills": ms(ago(days=30)), "defaultProfile": "Main", "store": {"Main": STORE}}
+    new = {"startDate": iso(ago(days=1)), "defaultProfile": "Sport", "store": {"Sport": STORE}}
+    assert build_profile([old, new], NOW, mmol=False).name == "Sport"
+
+
 def test_future_switch_is_ignored() -> None:
     future = _switch(profile="Sport", created_at=iso(NOW + timedelta(minutes=2)))
     assert build_profile(PROFILE, NOW, mmol=False, treatments=[future]).name == "Main"
