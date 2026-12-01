@@ -1,6 +1,6 @@
 """Config flow for Nightscout."""
 
-# Schemas use voluptuous, which every supported Home Assistant (2024.11+)
+# Schemas use voluptuous, which every supported Home Assistant (2024.12+)
 # accepts; newer cores type data_schema as probatio, hence the mypy override
 # for this module (see mypy.ini).
 
