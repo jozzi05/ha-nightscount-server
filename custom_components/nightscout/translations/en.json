@@ -10,26 +10,43 @@
         }
       },
       "api_secret": {
-        "title": "API secret",
-        "description": "Only if your Nightscout requires an API secret for REST API access (same value as in your uploader or Nightscout settings). You may leave this empty.",
+        "title": "Access token or API secret",
+        "description": "Only if your Nightscout is not readable without logging in. A read-only access token (Nightscout Admin tools, role \"readable\") is recommended; the API secret also works. You may leave this empty.",
         "data": {
-          "api_secret": "API secret"
+          "api_secret": "Access token or API secret"
         }
       },
-      "init": {
-        "title": "Nightscout options",
+      "reauth_confirm": {
+        "title": "Nightscout credentials",
+        "description": "{site} rejected the stored access token or API secret. Enter a current one.",
         "data": {
-          "scan_interval": "Polling interval (seconds)"
+          "api_secret": "Access token or API secret"
         }
       }
     },
     "error": {
       "cannot_connect": "Could not reach Nightscout. Check the URL, network, and that the site is online.",
-      "invalid_auth": "The API secret was rejected. Verify Nightscout authentication settings.",
+      "invalid_auth": "The access token or API secret was rejected. Verify Nightscout authentication settings.",
       "http_not_allowed": "HTTP is not allowed. Use HTTPS or enable “Allow insecure HTTP” for local URLs."
     },
     "abort": {
-      "already_configured": "This Nightscout site is already configured."
+      "already_configured": "This Nightscout site is already configured.",
+      "reauth_successful": "The credentials were updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Nightscout options",
+        "data": {
+          "scan_interval": "Polling interval (seconds)",
+          "details_interval": "Details refresh interval (minutes)"
+        },
+        "data_description": {
+          "scan_interval": "How often glucose, IOB, loop, bolus and temp basal data is fetched.",
+          "details_interval": "How often slow-changing data is fetched: profile, site / sensor / insulin / battery changes and announcements. Lower it if these look out of date; raise it to send fewer requests to Nightscout."
+        }
+      }
     }
   },
   "entity": {
@@ -41,7 +58,7 @@
         "name": "Glucose delta"
       },
       "iob": {
-        "name": "Insulin on board"
+        "name": "Insulin on board (total)"
       },
       "cob": {
         "name": "Carbs on board"
@@ -63,6 +80,122 @@
       },
       "sensor_started": {
         "name": "Sensor started"
+      },
+      "iob_bolus": {
+        "name": "Insulin on board (boluses)"
+      },
+      "iob_basal": {
+        "name": "Insulin on board (net basal)"
+      },
+      "trend": {
+        "name": "Glucose trend",
+        "state": {
+          "triple_up": "Rising very fast",
+          "double_up": "Rising fast",
+          "single_up": "Rising",
+          "forty_five_up": "Rising slowly",
+          "flat": "Steady",
+          "forty_five_down": "Falling slowly",
+          "single_down": "Falling",
+          "double_down": "Falling fast",
+          "triple_down": "Falling very fast",
+          "none": "None",
+          "not_computable": "Not computable",
+          "rate_out_of_range": "Rate out of range"
+        }
+      },
+      "cgm_device": {
+        "name": "CGM device"
+      },
+      "loop_last_run": {
+        "name": "Loop last run"
+      },
+      "eventual_bg": {
+        "name": "Eventual glucose"
+      },
+      "predicted_min": {
+        "name": "Predicted low (60 min)"
+      },
+      "predicted_max": {
+        "name": "Predicted high (60 min)"
+      },
+      "insulin_required": {
+        "name": "Insulin required"
+      },
+      "sensitivity_ratio": {
+        "name": "Sensitivity ratio"
+      },
+      "algorithm_isf": {
+        "name": "Insulin sensitivity (algorithm)"
+      },
+      "algorithm_target": {
+        "name": "Glucose target (algorithm)"
+      },
+      "basal_current": {
+        "name": "Basal rate (current)"
+      },
+      "basal_scheduled": {
+        "name": "Basal rate (scheduled)"
+      },
+      "temp_basal_remaining": {
+        "name": "Temp basal remaining"
+      },
+      "profile_isf": {
+        "name": "Insulin sensitivity (profile)"
+      },
+      "profile_carb_ratio": {
+        "name": "Carb ratio (profile)"
+      },
+      "profile_target_low": {
+        "name": "Target low (profile)"
+      },
+      "profile_target_high": {
+        "name": "Target high (profile)"
+      },
+      "profile_dia": {
+        "name": "Insulin action time (profile)"
+      },
+      "temp_target": {
+        "name": "Temporary target"
+      },
+      "last_bolus": {
+        "name": "Last bolus"
+      },
+      "last_bolus_at": {
+        "name": "Last bolus time"
+      },
+      "last_carbs": {
+        "name": "Last carbs"
+      },
+      "last_carbs_at": {
+        "name": "Last carbs time"
+      },
+      "insulin_changed": {
+        "name": "Insulin / reservoir changed"
+      },
+      "pump_battery_changed": {
+        "name": "Pump battery changed"
+      },
+      "last_announcement": {
+        "name": "Last announcement"
+      },
+      "uploader_battery": {
+        "name": "Uploader battery"
+      },
+      "pump_status": {
+        "name": "Pump status"
+      },
+      "threshold_low": {
+        "name": "Low alarm threshold"
+      },
+      "threshold_target_low": {
+        "name": "Target range low"
+      },
+      "threshold_target_high": {
+        "name": "Target range high"
+      },
+      "threshold_high": {
+        "name": "High alarm threshold"
       }
     }
   }

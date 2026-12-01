@@ -18,18 +18,70 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
         with:
-          python-version: "3.12"
+          python-version: "3.14"
           cache: pip
           cache-dependency-path: requirements_test.txt
 
       - name: Install test dependencies
         run: pip install -r requirements_test.txt
 
+      - name: Lint (ruff)
+        run: ruff check .
+
+      - name: Type check (mypy)
+        run: mypy
+
+      - name: Run pytest
+        run: pytest
+
+  python-min:
+    # Runtime code must work on the oldest Python that the minimum supported
+    # Home Assistant (hacs.json) runs on. Runs the tests that need no HA.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements_test_min.txt
+
+      - name: Install test dependencies
+        run: pip install -r requirements_test_min.txt
+
+      - name: Run HA-free tests
+        # Tests that need Home Assistant skip themselves (pytest.importorskip).
+        run: pytest
+
+  ha-min:
+    # The whole suite against the minimum Home Assistant in hacs.json.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements_test_ha_min.txt
+
+      - name: Install test dependencies
+        run: pip install -r requirements_test_ha_min.txt
+
       - name: Run pytest
         run: pytest
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright does not support ubuntu-latest (26.04) yet
     permissions:
       contents: read
       actions: write

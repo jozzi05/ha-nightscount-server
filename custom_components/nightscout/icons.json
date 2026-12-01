@@ -1,0 +1,143 @@
+{
+  "entity": {
+    "sensor": {
+      "glucose": {
+        "default": "mdi:diabetes"
+      },
+      "delta": {
+        "default": "mdi:delta"
+      },
+      "trend": {
+        "default": "mdi:trending-neutral",
+        "state": {
+          "triple_up": "mdi:chevron-triple-up",
+          "double_up": "mdi:arrow-up-bold",
+          "single_up": "mdi:arrow-up",
+          "forty_five_up": "mdi:arrow-top-right",
+          "flat": "mdi:arrow-right",
+          "forty_five_down": "mdi:arrow-bottom-right",
+          "single_down": "mdi:arrow-down",
+          "double_down": "mdi:arrow-down-bold",
+          "triple_down": "mdi:chevron-triple-down"
+        }
+      },
+      "last_reading": {
+        "default": "mdi:clock-outline"
+      },
+      "cgm_device": {
+        "default": "mdi:access-point"
+      },
+      "iob": {
+        "default": "mdi:needle"
+      },
+      "iob_bolus": {
+        "default": "mdi:needle"
+      },
+      "iob_basal": {
+        "default": "mdi:needle"
+      },
+      "cob": {
+        "default": "mdi:food-apple"
+      },
+      "loop_last_run": {
+        "default": "mdi:sync"
+      },
+      "eventual_bg": {
+        "default": "mdi:chart-bell-curve-cumulative"
+      },
+      "predicted_min": {
+        "default": "mdi:arrow-collapse-down"
+      },
+      "predicted_max": {
+        "default": "mdi:arrow-collapse-up"
+      },
+      "insulin_required": {
+        "default": "mdi:needle-off"
+      },
+      "sensitivity_ratio": {
+        "default": "mdi:scale-balance"
+      },
+      "algorithm_isf": {
+        "default": "mdi:tune-variant"
+      },
+      "algorithm_target": {
+        "default": "mdi:target"
+      },
+      "basal_current": {
+        "default": "mdi:chart-timeline-variant"
+      },
+      "basal_scheduled": {
+        "default": "mdi:calendar-clock"
+      },
+      "temp_basal_remaining": {
+        "default": "mdi:timer-sand"
+      },
+      "active_profile": {
+        "default": "mdi:account-cog"
+      },
+      "profile_isf": {
+        "default": "mdi:tune-variant"
+      },
+      "profile_carb_ratio": {
+        "default": "mdi:division"
+      },
+      "profile_target_low": {
+        "default": "mdi:target"
+      },
+      "profile_target_high": {
+        "default": "mdi:target"
+      },
+      "profile_dia": {
+        "default": "mdi:timer-outline"
+      },
+      "temp_target": {
+        "default": "mdi:target-account"
+      },
+      "last_bolus": {
+        "default": "mdi:needle"
+      },
+      "last_bolus_at": {
+        "default": "mdi:clock-outline"
+      },
+      "last_carbs": {
+        "default": "mdi:food"
+      },
+      "last_carbs_at": {
+        "default": "mdi:clock-outline"
+      },
+      "last_announcement": {
+        "default": "mdi:bullhorn"
+      },
+      "cannula_changed": {
+        "default": "mdi:needle"
+      },
+      "sensor_started": {
+        "default": "mdi:radiobox-marked"
+      },
+      "insulin_changed": {
+        "default": "mdi:cup-water"
+      },
+      "pump_battery_changed": {
+        "default": "mdi:battery-sync"
+      },
+      "reservoir": {
+        "default": "mdi:cup-water"
+      },
+      "pump_status": {
+        "default": "mdi:information-outline"
+      },
+      "threshold_low": {
+        "default": "mdi:arrow-down-bold-box"
+      },
+      "threshold_target_low": {
+        "default": "mdi:arrow-collapse-down"
+      },
+      "threshold_target_high": {
+        "default": "mdi:arrow-collapse-up"
+      },
+      "threshold_high": {
+        "default": "mdi:arrow-up-bold-box"
+      }
+    }
+  }
+}

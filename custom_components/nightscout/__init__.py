@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+import json as _json
 import logging
+from datetime import timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from .const import (
     CONF_API_SECRET,
+    CONF_DETAILS_INTERVAL,
     CONF_SCAN_INTERVAL,
     CONF_URL,
+    DEFAULT_DETAILS_INTERVAL,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
 )
@@ -28,21 +31,14 @@ CARD_URL_BASE = f"/{DOMAIN}"
 CARD_URL = f"{CARD_URL_BASE}/{CARD_JS}"
 _FRONTEND_REGISTERED = False
 
-import json as _json
-
 _MANIFEST_VERSION = _json.loads(
     (Path(__file__).parent / "manifest.json").read_text()
 ).get("version", "0.0.0")
 
 
-async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
-    """Set up Nightscout."""
-    return True
-
-
 async def _async_register_frontend(hass: HomeAssistant) -> None:
     """Register the Lovelace card JS as a static path and Lovelace resource."""
-    global _FRONTEND_REGISTERED  # noqa: PLW0603
+    global _FRONTEND_REGISTERED
     if _FRONTEND_REGISTERED:
         return
 
@@ -56,30 +52,32 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     await hass.http.async_register_static_paths(
         [StaticPathConfig(CARD_URL, str(js_path), False)]
     )
+    # The route exists now; registering it again (next entry, reload) would fail.
+    _FRONTEND_REGISTERED = True
 
     url_with_version = f"{CARD_URL}?v={_MANIFEST_VERSION}"
 
     lovelace = hass.data.get("lovelace")
-    if lovelace and hasattr(lovelace, "resources"):
-        resources = lovelace.resources
-        if hasattr(resources, "async_load") and not resources.loaded:
-            await resources.async_load()
-        existing = [
-            r for r in resources.async_items()
-            if r.get("url", "").startswith(CARD_URL)
-        ]
-        if existing:
-            resource = existing[0]
-            if resource.get("url") != url_with_version:
-                await resources.async_update_item(
-                    resource["id"], {"url": url_with_version}
-                )
-        else:
-            await resources.async_create_item(
-                {"res_type": "module", "url": url_with_version}
-            )
+    # A LovelaceData object on newer cores, a dict on older ones.
+    resources = (
+        lovelace.get("resources")
+        if isinstance(lovelace, dict)
+        else getattr(lovelace, "resources", None)
+    )
+    if resources is None or not hasattr(resources, "async_create_item"):
+        # YAML-mode resources cannot be edited; the user adds the card by hand.
+        _LOGGER.info("Add %s as a Lovelace resource to use the Nightscout card", CARD_URL)
+        return
+    if hasattr(resources, "async_load") and not resources.loaded:
+        await resources.async_load()
+    existing = [r for r in resources.async_items() if r.get("url", "").startswith(CARD_URL)]
+    if existing:
+        resource = existing[0]
+        if resource.get("url") != url_with_version:
+            await resources.async_update_item(resource["id"], {"url": url_with_version})
+    else:
+        await resources.async_create_item({"res_type": "module", "url": url_with_version})
 
-    _FRONTEND_REGISTERED = True
     _LOGGER.debug("Registered Nightscout card at %s", CARD_URL)
 
 
@@ -87,14 +85,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Nightscout from a config entry."""
     from .coordinator import NightscoutCoordinator
 
-    await _async_register_frontend(hass)
+    try:
+        await _async_register_frontend(hass)
+    except Exception:  # the card is optional; the sensors must still load
+        _LOGGER.warning(
+            "Could not register the Nightscout card; add %s as a Lovelace resource by hand",
+            CARD_URL,
+            exc_info=True,
+        )
 
     scan_interval = entry.options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)
+    details_interval = entry.options.get(CONF_DETAILS_INTERVAL, DEFAULT_DETAILS_INTERVAL)
     coordinator = NightscoutCoordinator(
         hass,
         url=entry.data[CONF_URL],
         api_secret=entry.data.get(CONF_API_SECRET),
         update_interval=timedelta(seconds=int(scan_interval)),
+        details_interval=timedelta(minutes=int(details_interval)),
+        config_entry=entry,
     )
 
     await coordinator.async_config_entry_first_refresh()
@@ -125,41 +133,3 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload integration when options change."""
     await hass.config_entries.async_reload(entry.entry_id)
-
-
-async def async_get_config_entry_diagnostics(
-    hass: HomeAssistant, entry: ConfigEntry
-) -> dict[str, Any]:
-    """Return diagnostics for a config entry."""
-    from .coordinator import NightscoutCoordinator
-
-    coordinator: NightscoutCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
-    data = entry.data.copy()
-    if CONF_API_SECRET in data and data.get(CONF_API_SECRET):
-        data[CONF_API_SECRET] = "** redacted **"
-
-    diag: dict[str, Any] = {
-        "entry": {
-            "title": entry.title,
-            "unique_id": entry.unique_id,
-            "data": data,
-            "options": dict(entry.options),
-        },
-    }
-
-    if coordinator and coordinator.data:
-        d = coordinator.data
-        diag["nightscout"] = {
-            "version": d.nightscout_version,
-            "glucose_unit": d.glucose_unit,
-            "last_reading_at": d.last_reading_at.isoformat() if d.last_reading_at else None,
-        }
-    else:
-        diag["nightscout"] = None
-
-    if coordinator and coordinator.last_exception:
-        diag["last_error"] = repr(coordinator.last_exception)
-    else:
-        diag["last_error"] = None
-
-    return diag

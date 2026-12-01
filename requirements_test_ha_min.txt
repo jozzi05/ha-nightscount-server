@@ -1,0 +1,6 @@
+# Full test suite against the minimum supported Home Assistant (hacs.json),
+# on the Python it runs on (3.12).
+pytest-homeassistant-custom-component==0.13.190  # homeassistant==2024.12.0
+# Newer releases of these break that Home Assistant / its test plugin.
+josepy==1.15.0
+pycares==4.8.0
