@@ -16,6 +16,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .auth import auth_headers
 from .const import DEFAULT_DETAILS_INTERVAL, DOMAIN
 from .parsers import (
     CHANGE_EVENT_TYPES,
@@ -159,9 +160,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         return self._url
 
     def _headers(self) -> dict[str, str]:
-        if not self._api_secret:
-            return {}
-        return {"api-secret": self._api_secret}
+        return auth_headers(self._api_secret)
 
     async def _async_fetch_json(self, session: aiohttp.ClientSession, path: str) -> Any:
         url = f"{self._url}{path}"
@@ -287,6 +286,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         # Required data in parallel; the status (units, thresholds, version) is
         # slow-changing and follows the details schedule.
         results = await asyncio.gather(
+        # optional except for auth).
             self._async_fetch_required(session, ENTRIES_PATH),
             self._async_fetch_required(session, ds_path),
             self._async_fetch_required(session, STATUS_PATH) if status_due else _none(),

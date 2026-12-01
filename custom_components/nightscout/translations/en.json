@@ -10,28 +10,28 @@
         }
       },
       "api_secret": {
-        "title": "API secret",
-        "description": "Only if your Nightscout requires an API secret for REST API access (same value as in your uploader or Nightscout settings). You may leave this empty.",
+        "title": "Access token or API secret",
+        "description": "Only if your Nightscout is not readable without logging in. A read-only access token (Nightscout Admin tools, role \"readable\") is recommended; the API secret also works. You may leave this empty.",
         "data": {
-          "api_secret": "API secret"
+          "api_secret": "Access token or API secret"
         }
       },
       "reauth_confirm": {
-        "title": "Nightscout API secret",
-        "description": "{site} rejected the stored API secret. Enter the current one (same value as in your uploader or Nightscout settings).",
+        "title": "Nightscout credentials",
+        "description": "{site} rejected the stored access token or API secret. Enter a current one.",
         "data": {
-          "api_secret": "API secret"
+          "api_secret": "Access token or API secret"
         }
       }
     },
     "error": {
       "cannot_connect": "Could not reach Nightscout. Check the URL, network, and that the site is online.",
-      "invalid_auth": "The API secret was rejected. Verify Nightscout authentication settings.",
+      "invalid_auth": "The access token or API secret was rejected. Verify Nightscout authentication settings.",
       "http_not_allowed": "HTTP is not allowed. Use HTTPS or enable “Allow insecure HTTP” for local URLs."
     },
     "abort": {
       "already_configured": "This Nightscout site is already configured.",
-      "reauth_successful": "The API secret was updated."
+      "reauth_successful": "The credentials were updated."
     }
   },
   "options": {

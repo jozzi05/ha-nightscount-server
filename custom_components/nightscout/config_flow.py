@@ -18,6 +18,7 @@ from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .auth import auth_headers
 from .const import (
     CONF_ALLOW_HTTP,
     CONF_API_SECRET,
@@ -51,27 +52,23 @@ STEP_SECRET_SCHEMA = vol.Schema(
 async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, str]:
     """Validate user input and return title for the entry."""
     url = normalize_nightscout_url(data[CONF_URL], allow_http=data.get(CONF_ALLOW_HTTP, False))
-    secret = (data.get(CONF_API_SECRET) or "").strip() or None
-
     session = async_get_clientsession(hass)
-    headers: dict[str, str] = {}
-    if secret:
-        headers["api-secret"] = secret
-
+    headers = auth_headers(data.get(CONF_API_SECRET))
     timeout = ClientTimeout(total=30)
-    req_url = f"{url}/api/v1/status.json"
 
-    try:
-        async with session.get(req_url, headers=headers, timeout=timeout) as resp:
-            if resp.status in (401, 403):
-                raise InvalidAuth
-            if resp.status >= 400:
-                raise CannotConnect
-            await resp.json()
-    except InvalidAuth:
-        raise
-    except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-        raise CannotConnect from err
+    # status.json can be readable while the data is not, so check entries too.
+    for path in ("/api/v1/status.json", "/api/v1/entries.json?count=1"):
+        try:
+            async with session.get(f"{url}{path}", headers=headers, timeout=timeout) as resp:
+                if resp.status in (401, 403):
+                    raise InvalidAuth
+                if resp.status >= 400:
+                    raise CannotConnect
+                await resp.json()
+        except InvalidAuth:
+            raise
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise CannotConnect from err
 
     parsed = urlparse(url)
     title = parsed.netloc or url
