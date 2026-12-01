@@ -11,18 +11,20 @@ A **Home Assistant custom integration** (HACS-distributed) that polls a [Nightsc
 
 ```
 custom_components/nightscout/   # Integration code (domain: nightscout)
-  __init__.py                   # Setup, unload, diagnostics, options reload
-  config_flow.py                # UI config flow (URL, API secret, scan interval)
-  coordinator.py                  # DataUpdateCoordinator — HTTP to Nightscout REST API
-  parsers.py                      # Pure parsing (no HA imports) — unit tests target this
-  sensor.py                       # Sensor entities
-  url.py                          # URL normalization / validation
-  const.py                        # Domain and config keys
+  __init__.py                   # Setup, unload, options reload, card registration
+  config_flow.py                # UI config flow (URL, API secret), reauth, options (both intervals)
+  coordinator.py                # DataUpdateCoordinator — HTTP to Nightscout REST API
+  parsers.py                    # Pure parsing (no HA imports) — most unit tests target this
+  sensor.py                     # Sensor entities (SENSORS descriptions)
+  diagnostics.py                # Config entry diagnostics (URL and secret redacted)
+  url.py                        # URL normalization / validation
+  const.py                      # Domain and config keys
   manifest.json                 # Integration metadata + version
-  translations/en.json
+  icons.json, translations/en.json
 docs/                           # User-facing setup, Lovelace, automations, disclaimer
-tests/                          # pytest (parsers, url; config flow if HA installed)
-hacs.json                       # HACS metadata (min HA 2024.1.0)
+tests/                          # pytest; payloads.py = realistic made-up fixtures
+hacs.json                       # HACS metadata (min HA 2024.11.0)
+ruff.toml, mypy.ini             # Lint / type-check config (CI runs both)
 ```
 
 `custom_components/nightscout/frontend/` — Lit Lovelace card (`nightscout-card.js`); see `docs/lovelace-examples.md`.
@@ -54,7 +56,9 @@ npm ci
 npm run lint && npm run format:check && npm test
 ```
 
-- **Python 3.14** for development and CI (current Home Assistant and `pytest-homeassistant-custom-component` need it). Runtime code must stay compatible with **Python 3.11+** because `hacs.json` allows **Home Assistant ≥ 2024.1.0**. `tests/test_validate_input.py` skips without HA.
+- **Python 3.14** for development and CI (current Home Assistant and `pytest-homeassistant-custom-component` need it). Runtime code must stay compatible with **Python 3.12+** because `hacs.json` allows **Home Assistant ≥ 2024.11.0**; the `python-min` CI job runs the HA-free tests on 3.12. `tests/test_validate_input.py` skips without HA.
+- Before pushing: `ruff check .`, `mypy`, `pytest`.
+- Tests: HA-free parser tests (`test_parsers*.py`, `test_full_payload.py`, `test_freshness.py`, `test_profile.py`, `test_uploaders.py`) use fixed clocks and made-up payloads per uploader; `test_coordinator.py`, `test_sensor.py`, `test_init.py` (full setup in a test HA), `test_diagnostics.py` need HA.
 - **Frontend:** Vitest unit tests (`src/**/*.test.ts`) and browser component tests (`src/**/*.browser.test.ts`) via Vitest browser mode + Playwright.
 - `parsers.py` and `url.py` are intentionally **HA-free** — prefer unit tests there for parsing/URL logic.
 - Bump **`manifest.json` `version`** when releasing; tags drive GitHub release workflows (`.github/workflows/prepare-release.yml`, `publish-release.yml`).
@@ -65,17 +69,18 @@ GitHub Actions workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml) r
 
 | Job | What it runs |
 |-----|----------------|
-| `python` | `pytest` (requires `homeassistant` from `requirements_test.txt`) |
-| `frontend` | `npm run lint`, `npm run format:check`, `npm test` (unit + Playwright browser tests) |
+| `python` | `ruff check .`, `mypy`, `pytest` on Python 3.14 (pinned `requirements_test.txt`) |
+| `python-min` | HA-free tests on Python 3.12 (`requirements_test_min.txt`) |
+| `frontend` | `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm test` (unit + Playwright browser tests) |
 
-To block merges when CI fails, configure **branch protection** on `main` (and `staging` if used): Settings → Branches → require status checks **`python`** and **`frontend`**.
+To block merges when CI fails, configure **branch protection** on `main` (and `staging` if used): Settings → Branches → require status checks **`python`**, **`python-min`** and **`frontend`**.
 
 ## Conventions for agents
 
 - Match existing style: type hints, `from __future__ import annotations`, minimal scope changes.
 - Do **not** commit unless the user asks.
 - Do **not** add markdown docs the user did not request (README/setup/disclaimer already exist).
-- Redact secrets in diagnostics (`CONF_API_SECRET` already redacted in `async_get_config_entry_diagnostics`).
+- Redact secrets **and the Nightscout URL** in diagnostics (`TO_REDACT` in `diagnostics.py`); on most sites the URL alone opens the glucose data.
 - When adding sensors or API calls, update **translations**, **coordinator**, **parsers**, and **tests** together.
 - Glucose units follow Nightscout profile (`mmol/L` vs `mg/dL`); raw mg/dL exposed on glucose entity as `raw_mgdl` attribute.
 

@@ -17,13 +17,16 @@ A **Home Assistant integration for [Nightscout](https://nightscout.github.io/)**
   - eventual glucose and predicted low / high over the next 60 minutes
   - insulin required, autosens ratio, ISF used by the algorithm (dynamic ISF when enabled)
 - **Basal:** current rate (temp basal or scheduled) and minutes left on the temp basal.
-- **Profile values scheduled right now:** ISF, carb ratio, targets, insulin action time, active temporary target.
+- **Profile values scheduled right now:** ISF, carb ratio, targets, insulin action time. An active AAPS **Profile Switch** (percentage, timeshift) is applied the way Nightscout applies it.
+- **Temporary target**, including Loop / Trio **overrides** (target range and insulin needs factor).
 - **Treatments:** last bolus and last carbs (amount and time), last announcement.
 - **Device ages:** infusion site / pod change, CGM sensor start, insulin and pump battery change. Useful for "change your site" reminders.
 - **Pump and phone:** reservoir, pump battery, uploader (phone) battery, pump status.
 - **Your Nightscout alarm thresholds** as sensors, so Home Assistant alerts match Nightscout.
 - **Lovelace card** with glucose, trend, delta, IOB and COB, and a visual editor: [docs/lovelace-examples.md](docs/lovelace-examples.md).
-- UI setup, no YAML. Polls the Nightscout REST API (API secret optional).
+- UI setup, no YAML. Polls the Nightscout REST API (API secret optional); asks for a new secret in the UI if Nightscout starts rejecting it.
+
+Requires **Home Assistant 2024.11** or newer.
 
 ## Installation (HACS)
 
@@ -48,22 +51,24 @@ Detailed steps and troubleshooting: [docs/setup.md](docs/setup.md).
 
 ## Sensors
 
-Entity IDs use the key below (for example `sensor.<host>_iob_bolus`); the friendly name is the translated one (for example "Insulin on board (total)"). Glucose values use the unit set in Nightscout. Which values exist depends on your uploader (AAPS, Trio, OpenAPS, Loop, xDrip+...).
+Entity IDs use the key below (for example `sensor.<host>_iob`); the friendly name is the translated one (for `iob`: "Insulin on board (total)"). Glucose values use the unit set in Nightscout. Which values exist depends on your uploader (AAPS, Trio, OpenAPS, Loop, xDrip+...).
 
-A sensor is **unavailable** when Nightscout does not have the value, with two rules:
+A sensor is **unavailable** when Nightscout does not have the value, and in these cases:
 
-- **Old loop / pump data is not shown as current.** IOB, COB, loop, prediction, basal, reservoir, pump and uploader values go unavailable when their newest Nightscout status is older than **15 minutes** (for example when the phone is off). `loop_last_run` stays available with attribute `stale: true`, so you can alert on it.
-- `temp_target` stays available with state *unknown* when no temporary target is running (attribute `active: false`).
+- **Nightscout cannot be reached** (or rejects the secret): every sensor goes unavailable until a poll works again.
+- **Old data is not shown as current.** Glucose, delta and trend go unavailable when the newest reading is older than **15 minutes**; `last_reading` stays available with attribute `stale: true`. IOB, COB, loop, prediction, reservoir, pump and uploader values go unavailable when their newest Nightscout status is older than **15 minutes** (for example when the phone is off); `loop_last_run` stays available with `stale: true`. Times come from Nightscout's server where it provides them, so a phone with a wrong clock does not keep old data "fresh". Treatments dated in the future (extended carbs, scheduled targets) are ignored until their time.
+- Without live pump data, `basal_current` falls back to the profile schedule and the last Temp Basal treatment (pumps end a temp basal on their own). `temp_basal_remaining` is `0` when no temp basal is running and unavailable when that is unknown.
+- `temp_target` stays available with state *unknown* when no temporary target or override is running (attribute `active: false`).
 
 The Nightscout thresholds, `profile_dia`, `cgm_device` and `pump_status` are **disabled by default**; enable them under the device in Home Assistant.
 
 | Group | Keys |
 |---|---|
-| Glucose | `glucose`, `delta`, `trend`, `last_reading`, `cgm_device` |
+| Glucose | `glucose`, `delta` (per 5 minutes), `trend` (enum: `double_up` … `double_down`), `last_reading` (attribute `stale`), `cgm_device` |
 | Insulin / carbs on board | `iob` (total), `iob_bolus`, `iob_basal`, `cob` |
-| Loop / algorithm | `loop_last_run` (attributes `stale`, `reason`), `eventual_bg`, `predicted_min`, `predicted_max` (next 60 min; attributes `in_minutes`, `curve`), `insulin_required`, `sensitivity_ratio`, `algorithm_isf`, `algorithm_target` |
+| Loop / algorithm | `loop_last_run` (attributes `stale`, `algorithm`, `reason`), `eventual_bg`, `predicted_min`, `predicted_max` (next 60 minutes; attributes `in_minutes` from now, `curve`, `curves`, `horizon_minutes`), `insulin_required`, `sensitivity_ratio`, `algorithm_isf` (dynamic ISF when the algorithm reports it), `algorithm_target` |
 | Basal | `basal_current` (temp basal if running, else scheduled), `basal_scheduled`, `temp_basal_remaining` |
-| Profile (value scheduled now) | `active_profile`, `profile_isf`, `profile_carb_ratio`, `profile_target_low`, `profile_target_high`, `profile_dia`, `temp_target` |
+| Profile (value scheduled now) | `active_profile` (attributes `percentage`, `timeshift_hours` during a Profile Switch), `profile_isf`, `profile_carb_ratio`, `profile_target_low`, `profile_target_high`, `profile_dia`, `temp_target` (attributes `kind`: `temporary_target` / `override`, `reason`, `ends_at`, `insulin_needs_scale_factor`) |
 | Treatments | `last_bolus`, `last_bolus_at`, `last_carbs`, `last_carbs_at`, `last_announcement` |
 | Device changes | `cannula_changed`, `sensor_started`, `insulin_changed`, `pump_battery_changed` |
 | Devices | `reservoir`, `pump_battery`, `uploader_battery` (phone / uploader), `pump_status` |
@@ -96,7 +101,9 @@ automation:
     triggers:
       - trigger: numeric_state
         entity_id: sensor.your_host_predicted_min
-        below: 70
+        below: 70 # mg/dL; use 3.9 if your Nightscout shows mmol/L
+    # predicted_min is unavailable while loop data is stale, so this only
+    # fires on current forecasts.
     actions:
       - action: notify.mobile_app_your_phone
         data:
@@ -117,6 +124,8 @@ More examples: [docs/automations.md](docs/automations.md).
 
 **Does it write to Nightscout?** No. It only reads.
 
+**How many requests does it make?** At the defaults: 6 small requests per poll (every 60 s) for glucose, recent device status, temp target, temp basal, last bolus and last carbs, plus 9 every 10 minutes for the profile, status, device changes, announcements and Profile Switch. Raise either interval in the options to send fewer.
+
 **Is the official Home Assistant Nightscout integration the same?** No. The built-in integration exposes glucose only. This one adds IOB, COB, loop, basal, profile and treatment sensors.
 
 **Cannula / sensor age shows unavailable.** Log a **Site Change** / **Sensor Start** or **Sensor Change** treatment in Nightscout (AAPS does this automatically). More in [docs/setup.md](docs/setup.md).
@@ -130,7 +139,7 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-URL and Nightscout payload parsing tests run with **pytest** alone (`pip install pytest pytest-asyncio`). Tests that exercise config-flow helpers need **Home Assistant** installed; without it, `tests/test_validate_input.py` is skipped automatically. Develop on **Python 3.14** (pinned in `.tool-versions` and CI), the version current Home Assistant runs on. The integration itself stays compatible with Python 3.11+ (Home Assistant 2024.1+).
+URL and Nightscout payload parsing tests run with **pytest** alone (`pip install pytest pytest-asyncio`). Tests that exercise config-flow helpers need **Home Assistant** installed; without it, `tests/test_validate_input.py` is skipped automatically. Develop on **Python 3.14** (pinned in `.tool-versions` and CI), the version current Home Assistant runs on. The integration itself must work on Python 3.12+ (Home Assistant 2024.11+); CI checks that with the Home Assistant-free tests. Lint with `ruff check .` and type-check with `mypy` (both run in CI).
 
 ## License and disclaimer
 
