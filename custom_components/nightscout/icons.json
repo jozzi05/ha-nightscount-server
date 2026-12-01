@@ -10,13 +10,15 @@
       "trend": {
         "default": "mdi:trending-neutral",
         "state": {
+          "triple_up": "mdi:chevron-triple-up",
           "double_up": "mdi:arrow-up-bold",
           "single_up": "mdi:arrow-up",
           "forty_five_up": "mdi:arrow-top-right",
           "flat": "mdi:arrow-right",
           "forty_five_down": "mdi:arrow-bottom-right",
           "single_down": "mdi:arrow-down",
-          "double_down": "mdi:arrow-down-bold"
+          "double_down": "mdi:arrow-down-bold",
+          "triple_down": "mdi:chevron-triple-down"
         }
       },
       "last_reading": {

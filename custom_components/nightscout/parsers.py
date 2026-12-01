@@ -137,6 +137,9 @@ MAX_FUTURE_SKEW = timedelta(minutes=5)
 # A CGM reading older than this is not shown as current glucose (Nightscout
 # itself warns at 15 minutes).
 CGM_STALE_AFTER = timedelta(minutes=15)
+# Nightscout: sgv values below 39 are CGM status codes (sensor warm-up, no
+# antenna, calibration needed...), not glucose. 39 means "LOW" (below range).
+SGV_MIN_VALID = 39
 
 
 def _ms_to_seconds(value: float) -> float:
@@ -186,6 +189,8 @@ class CgmData:
     last_reading_at: datetime | None = None
     device: str | None = None
     stale: bool | None = None
+    # CGM status code (sgv < 39) of the newest entry; glucose is then unknown.
+    status_code: int | None = None
 
 
 DELTA_MINUTES = 5.0
@@ -201,7 +206,7 @@ def _computed_delta(latest_at: datetime, latest_mgdl: float, older: list[JsonDic
     best: tuple[float, float, float] | None = None  # (distance to 5 min, minutes, mg/dL)
     for entry in older:
         at, value = entry_timestamp(entry), _num(entry.get("sgv"))
-        if at is None or value is None:
+        if at is None or value is None or value < SGV_MIN_VALID:
             continue
         minutes = (latest_at - at).total_seconds() / 60.0
         if DELTA_WINDOW[0] <= minutes <= DELTA_WINDOW[1]:
@@ -229,6 +234,11 @@ def build_cgm(entries: list[JsonDict], mmol: bool, now: datetime) -> CgmData:
         return CgmData(last_reading_at=latest_at, device=device, stale=True)
 
     raw_mgdl = _num(latest.get("sgv"))
+    if raw_mgdl is not None and raw_mgdl < SGV_MIN_VALID:
+        # A status code is not a measurement: no glucose, no delta, no trend.
+        return CgmData(
+            last_reading_at=latest_at, device=device, stale=False, status_code=int(raw_mgdl)
+        )
     delta_mgdl = _num(latest.get("delta"))
     if delta_mgdl is None and raw_mgdl is not None:
         delta_mgdl = _computed_delta(latest_at, raw_mgdl, sgv_entries[1:])

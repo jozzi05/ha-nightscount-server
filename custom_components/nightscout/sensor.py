@@ -108,6 +108,7 @@ def _profile_attrs(d: NightscoutData) -> dict[str, Any]:
 
 # Nightscout trend directions -> enum states (translated in en.json).
 TREND_STATES: dict[str, str] = {
+    "TripleUp": "triple_up",
     "DoubleUp": "double_up",
     "SingleUp": "single_up",
     "FortyFiveUp": "forty_five_up",
@@ -115,6 +116,7 @@ TREND_STATES: dict[str, str] = {
     "FortyFiveDown": "forty_five_down",
     "SingleDown": "single_down",
     "DoubleDown": "double_down",
+    "TripleDown": "triple_down",
     "NONE": "none",
     "NOT COMPUTABLE": "not_computable",
     "RATE OUT OF RANGE": "rate_out_of_range",
@@ -174,7 +176,7 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
         key="last_reading",
         device_class=_TS,
         value_fn=lambda d: d.cgm.last_reading_at,
-        attr_fn=lambda d: _without_none({"stale": d.cgm.stale}),
+        attr_fn=lambda d: _without_none({"stale": d.cgm.stale, "status_code": d.cgm.status_code}),
     ),
     Desc(
         key="cgm_device",

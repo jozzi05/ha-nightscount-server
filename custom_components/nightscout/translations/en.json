@@ -90,6 +90,7 @@
       "trend": {
         "name": "Glucose trend",
         "state": {
+          "triple_up": "Rising very fast",
           "double_up": "Rising fast",
           "single_up": "Rising",
           "forty_five_up": "Rising slowly",
@@ -97,6 +98,7 @@
           "forty_five_down": "Falling slowly",
           "single_down": "Falling",
           "double_down": "Falling fast",
+          "triple_down": "Falling very fast",
           "none": "None",
           "not_computable": "Not computable",
           "rate_out_of_range": "Rate out of range"

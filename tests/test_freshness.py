@@ -36,6 +36,21 @@ def test_future_reading_is_ignored() -> None:
     assert (cgm.glucose, cgm.last_reading_at) == (140, ago(minutes=2))
 
 
+def test_cgm_status_code_is_not_glucose() -> None:
+    """sgv < 39 is a status code (warm-up, no antenna...): no glucose, delta or trend."""
+    cgm = _cgm([_sgv(1, 5, direction="NOT COMPUTABLE", device="CGM"), _sgv(6, 120)])
+    assert cgm == CgmData(last_reading_at=ago(minutes=1), device="CGM", stale=False, status_code=5)
+
+
+def test_low_39_is_glucose() -> None:
+    """39 is the CGM's "LOW" (below range): still a real, very low reading."""
+    assert _cgm([_sgv(1, 39)]).glucose == 39
+
+
+def test_delta_skips_status_codes() -> None:
+    assert _cgm([_sgv(1, 120), _sgv(6, 9)]).delta is None
+
+
 def test_junk_entries_do_not_fail_the_update() -> None:
     assert _cgm([None, "x", {"type": "sgv"}, _sgv(1, 120)]).glucose == 120
 
