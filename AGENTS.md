@@ -29,15 +29,14 @@ hacs.json                       # HACS metadata (min HA 2024.1.0)
 
 ## Architecture
 
-1. **Config entry** stores `url`, optional `api_secret`, optional `allow_http`; **options** hold `scan_interval` (30–300 s, default 60).
-2. **`NightscoutCoordinator`** polls on interval:
-   - `GET /api/v1/status.json`
-   - `GET /api/v1/entries.json?count=48`
-   - `GET /api/v1/devicestatus.json?count=48`
-   - `GET /api/v1/profile.json`
-   - `GET /api/v1/treatments.json?count=100` (optional; auth failures propagate, other errors are logged and skipped)
-3. **`parse_nightscout_payload()`** in `parsers.py` builds a `NightscoutData` dataclass.
-4. **`sensor` platform** creates entities only when data is present (glucose, delta, IOB, COB, last reading, profile, reservoir, pump battery, cannula/sensor timestamps).
+1. **Config entry** stores `url`, optional `api_secret`, optional `allow_http`; **options** hold `scan_interval` (30–300 s, default 60) and `details_interval` (1–60 min, default 10).
+2. **`NightscoutCoordinator`** polls every `scan_interval`:
+   - `GET /api/v1/status.json`, `entries.json?count=48`, `devicestatus.json?count=48` (required)
+   - Treatment queries (`coordinator.treatment_queries`), run in parallel, each date-bounded with a small `count` (Nightscout applies a short default date window, and a plain `count=N` is filled by SMBs / temp basals). Fast: temp target, temp basal, last bolus, last carbs. Slow (every `details_interval`): device changes (`CHANGE_EVENT_TYPES`, exact names), announcement; `profile.json` follows the same schedule. Auth failures fail the update; other failures keep the last good result and retry on the next poll.
+   - Parsing runs in the executor (profile timezone lookup does file I/O).
+3. **`parse_nightscout_payload()`** in `parsers.py` builds a frozen `NightscoutData` from per-area builders (`build_cgm`, `build_loop`, `build_basal`, `build_profile`, `build_treatments`, `build_devices`, `build_thresholds`). Loop / pump / uploader devicestatus rows older than `STALE_AFTER` (15 min) are ignored for current values.
+4. **`sensor` platform** creates all entities from `SENSORS` (`NightscoutSensorEntityDescription` with `value_fn` / `attr_fn` / `unit_kind`); a sensor is unavailable when its value is `None` (except `temp_target`). Names come from `translations/en.json`; entity ids stay `sensor.<title>_<key>`. Keep keys stable: the card matches entities by `unique_id` suffix.
+5. **`diagnostics.py`** provides config entry diagnostics (API secret redacted).
 
 Auth: `api-secret` header when configured. Errors surface as `UpdateFailed` with keys like `authentication_failed`, `http_*`, `cannot_connect`, `timeout`.
 

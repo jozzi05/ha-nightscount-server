@@ -15,7 +15,7 @@ A **Home Assistant integration for [Nightscout](https://nightscout.github.io/)**
 - **Closed loop data** from **AndroidAPS (AAPS)**, **Trio / iAPS**, **OpenAPS** and **Loop**:
   - last loop run with the algorithm's reason
   - eventual glucose and predicted low / high over the next 60 minutes
-  - insulin required, autosens ratio, dynamic ISF
+  - insulin required, autosens ratio, ISF used by the algorithm (dynamic ISF when enabled)
 - **Basal:** current rate (temp basal or scheduled) and minutes left on the temp basal.
 - **Profile values scheduled right now:** ISF, carb ratio, targets, insulin action time, active temporary target.
 - **Treatments:** last bolus and last carbs (amount and time), last announcement.
@@ -40,19 +40,28 @@ Or manually:
 
 1. **Nightscout URL** — same base URL you use in the browser (with `https://`). For a local server without TLS, enable **Allow insecure HTTP**.
 2. **API secret** — only if your Nightscout requires it for API access; otherwise leave blank.
-3. After adding the integration, open **Configure** on the Nightscout card to adjust **polling interval** (30–300 seconds; default 60).
+3. After adding the integration, open **Configure** on the Nightscout card to adjust:
+   - **Polling interval** (30–300 seconds; default 60): glucose, IOB, loop, bolus and temp basal.
+   - **Details refresh interval** (1–60 minutes; default 10): profile, site / sensor / insulin / battery changes and announcements. Lower it if those look out of date; raise it to send fewer requests to Nightscout.
 
 Detailed steps and troubleshooting: [docs/setup.md](docs/setup.md).
 
 ## Sensors
 
-Entity IDs use the key below (for example `sensor.<host>_iob_bolus`). A sensor is **unavailable** when your Nightscout does not have that data. Which values exist depends on your uploader (AAPS, Trio, OpenAPS, Loop, xDrip+...). Glucose values use the unit set in Nightscout.
+Entity IDs use the key below (for example `sensor.<host>_iob_bolus`); the friendly name is the translated one (for example "Insulin on board (total)"). Glucose values use the unit set in Nightscout. Which values exist depends on your uploader (AAPS, Trio, OpenAPS, Loop, xDrip+...).
+
+A sensor is **unavailable** when Nightscout does not have the value, with two rules:
+
+- **Old loop / pump data is not shown as current.** IOB, COB, loop, prediction, basal, reservoir, pump and uploader values go unavailable when their newest Nightscout status is older than **15 minutes** (for example when the phone is off). `loop_last_run` stays available with attribute `stale: true`, so you can alert on it.
+- `temp_target` stays available with state *unknown* when no temporary target is running (attribute `active: false`).
+
+The Nightscout thresholds, `profile_dia`, `cgm_device` and `pump_status` are **disabled by default**; enable them under the device in Home Assistant.
 
 | Group | Keys |
 |---|---|
 | Glucose | `glucose`, `delta`, `trend`, `last_reading`, `cgm_device` |
 | Insulin / carbs on board | `iob` (total), `iob_bolus`, `iob_basal`, `cob` |
-| Loop / algorithm | `loop_last_run` (attribute `reason`), `eventual_bg`, `predicted_min`, `predicted_max` (next 60 min; attributes `in_minutes`, `curve`), `insulin_required`, `sensitivity_ratio`, `algorithm_isf`, `algorithm_target` |
+| Loop / algorithm | `loop_last_run` (attributes `stale`, `reason`), `eventual_bg`, `predicted_min`, `predicted_max` (next 60 min; attributes `in_minutes`, `curve`), `insulin_required`, `sensitivity_ratio`, `algorithm_isf`, `algorithm_target` |
 | Basal | `basal_current` (temp basal if running, else scheduled), `basal_scheduled`, `temp_basal_remaining` |
 | Profile (value scheduled now) | `active_profile`, `profile_isf`, `profile_carb_ratio`, `profile_target_low`, `profile_target_high`, `profile_dia`, `temp_target` |
 | Treatments | `last_bolus`, `last_bolus_at`, `last_carbs`, `last_carbs_at`, `last_announcement` |
