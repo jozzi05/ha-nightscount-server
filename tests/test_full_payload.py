@@ -48,6 +48,7 @@ EXPECTED = NightscoutData(
     ),
     loop=LoopData(
         last_run=p.ago(minutes=2),
+        stale=False,
         algorithm="SMB",
         reason="COB: 0, Dev: 12, ISF: 38.5, Target: 100; Eventual BG 168 >= 100",
         eventual_bg=168.0,
@@ -141,3 +142,31 @@ def test_empty_payload_gives_empty_data() -> None:
     assert parse_nightscout_payload({}, [], [], [], [], p.NOW) == NightscoutData(
         glucose_unit="mg/dL"
     )
+
+
+def test_stale_status_is_not_shown_as_current() -> None:
+    """A dead phone: the last status is 2 h old. Loop/pump/uploader values go
+    away; the loop's last run stays, flagged stale; treatments still count."""
+    later = p.NOW + timedelta(hours=2)
+    data = parse_nightscout_payload(
+        p.STATUS, p.ENTRIES, p.DEVICESTATUS, p.PROFILE, p.TREATMENTS, later
+    )
+    assert data.loop == LoopData(last_run=p.ago(minutes=2), stale=True)
+    assert data.iob == IobParts()
+    assert data.cob is None
+    assert data.devices == DeviceData()
+    # No live pump data: basal falls back to the profile schedule (15:00 local
+    # -> 06:00 slot) and the expired Temp Basal treatment.
+    assert data.basal == BasalData(
+        current=0.85, scheduled=0.85, temp_remaining=0, temp_active=False, source="treatments"
+    )
+    assert data.treatments.cannula_changed_at == p.ago(days=2, hours=3)
+
+
+def test_status_just_inside_the_cutoff_is_current() -> None:
+    data = parse_nightscout_payload(
+        p.STATUS, p.ENTRIES, p.DEVICESTATUS, p.PROFILE, p.TREATMENTS, p.NOW + timedelta(minutes=13)
+    )
+    assert data.loop.stale is False
+    assert data.iob.total == 2.31
+

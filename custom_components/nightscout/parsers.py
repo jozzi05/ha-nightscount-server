@@ -22,6 +22,10 @@ MMOL_CONVERSION = 18.0182
 EPOCH_MS_THRESHOLD = 1e12
 # Pump "age" fields above this many minutes (~2 years) are treated as garbage.
 MAX_AGE_MINUTES = 1e6
+# Loop / pump / uploader status older than this is not shown as current
+# (3 missed 5-minute loop cycles). Nightscout keeps the last status forever,
+# so without a cutoff a dead phone would leave hours-old IOB "available".
+STALE_AFTER = timedelta(minutes=15)
 
 JsonDict = dict[str, Any]
 Predicate = Callable[[JsonDict], bool]
@@ -211,26 +215,44 @@ def latest_row(rows: Iterable[JsonDict], predicate: Predicate) -> JsonDict | Non
 class DeviceStatusRows:
     """Newest devicestatus row for each kind of data."""
 
+    # Fresh rows only (newer than STALE_AFTER): these drive current values.
     openaps: JsonDict | None = None
     loop: JsonDict | None = None
     pump: JsonDict | None = None
     uploader_row: JsonDict | None = None
+    # Newest rows regardless of age: for "when did the loop last run" and for
+    # pump fields that carry their own timestamps.
+    last_openaps: JsonDict | None = None
+    last_loop: JsonDict | None = None
     latest_row: JsonDict | None = None
 
 
-def split_devicestatus(rows: list[JsonDict]) -> DeviceStatusRows:
-    loop_row = latest_row(
-        rows, lambda r: isinstance(r.get("openaps"), dict) or isinstance(r.get("loop"), dict)
-    )
-    pump_row = latest_row(rows, lambda r: isinstance(r.get("pump"), dict))
-    openaps = _normalize_openaps(_dict(loop_row.get("openaps"))) if loop_row else {}
-    loop = _dict(loop_row.get("loop")) if loop_row else {}
+def _has_loop(row: JsonDict) -> bool:
+    return isinstance(row.get("openaps"), dict) or isinstance(row.get("loop"), dict)
+
+
+def _loop_parts(row: JsonDict | None) -> tuple[JsonDict | None, JsonDict | None]:
+    if row is None:
+        return None, None
+    openaps = _normalize_openaps(_dict(row.get("openaps")))
+    return openaps or None, _dict(row.get("loop")) or None
+
+
+def split_devicestatus(rows: list[JsonDict], now: datetime) -> DeviceStatusRows:
+    cutoff = (now - STALE_AFTER).timestamp()
+    fresh = [r for r in rows if devicestatus_sort_ts(r) >= cutoff]
+    openaps, loop = _loop_parts(latest_row(fresh, _has_loop))
+    last_openaps, last_loop = _loop_parts(latest_row(rows, _has_loop))
+    pump_row = latest_row(fresh, lambda r: isinstance(r.get("pump"), dict))
+    newest_pump_row = latest_row(rows, lambda r: isinstance(r.get("pump"), dict))
     return DeviceStatusRows(
-        openaps=openaps or None,
-        loop=loop or None,
+        openaps=openaps,
+        loop=loop,
         pump=_dict(pump_row.get("pump")) if pump_row else None,
-        uploader_row=latest_row(rows, lambda r: parse_uploader_battery(r) is not None),
-        latest_row=latest_row(rows, lambda r: True),
+        uploader_row=latest_row(fresh, lambda r: parse_uploader_battery(r) is not None),
+        last_openaps=last_openaps,
+        last_loop=last_loop,
+        latest_row=newest_pump_row or latest_row(rows, lambda r: True),
     )
 
 
@@ -507,6 +529,9 @@ class LoopData:
     """Closed-loop algorithm output. Glucose values in display units."""
 
     last_run: datetime | None = None
+    # True when the newest loop status is older than STALE_AFTER; the other
+    # values are then None so they show as unavailable, not as current.
+    stale: bool | None = None
     algorithm: str | None = None
     reason: str | None = None
     eventual_bg: float | None = None
@@ -519,7 +544,11 @@ class LoopData:
     target: float | None = None
 
 
-def build_loop(openaps: JsonDict | None, loop: JsonDict | None, mmol: bool) -> LoopData:
+def build_loop(rows: DeviceStatusRows, mmol: bool) -> LoopData:
+    last_run = loop_last_run(rows.last_openaps, rows.last_loop)
+    openaps, loop = rows.openaps, rows.loop
+    if openaps is None and loop is None:
+        return LoopData(last_run=last_run, stale=True if last_run else None)
     result = _oref_result(openaps) if openaps else None
     reason = None
     if result:
@@ -532,7 +561,8 @@ def build_loop(openaps: JsonDict | None, loop: JsonDict | None, mmol: bool) -> L
     if isf is None:
         isf = _num(res.get("ISF"))
     return LoopData(
-        last_run=loop_last_run(openaps, loop),
+        last_run=last_run,
+        stale=False,
         algorithm=_str(res.get("algorithm")),
         reason=reason[:REASON_MAX_LEN] if reason else None,
         eventual_bg=to_display_bg(eventual_bg(openaps, loop), mmol),
@@ -997,7 +1027,7 @@ def parse_nightscout_payload(
     treatments = [t for t in (treatments_list or []) if isinstance(t, dict)]
     now = now or datetime.now(tz=UTC)
     mmol = units_mmol(status)
-    rows = split_devicestatus([r for r in ds_list if isinstance(r, dict)])
+    rows = split_devicestatus([r for r in ds_list if isinstance(r, dict)], now)
     profile = build_profile(profile_raw, now, mmol)
     return NightscoutData(
         glucose_unit="mmol/L" if mmol else "mg/dL",
@@ -1007,7 +1037,7 @@ def parse_nightscout_payload(
         iob=parse_iob_parts(rows.openaps, rows.loop),
         cob=parse_cob(rows.openaps, rows.loop),
         devices=build_devices(rows),
-        loop=build_loop(rows.openaps, rows.loop, mmol),
+        loop=build_loop(rows, mmol),
         basal=build_basal(rows, profile, treatments, now),
         profile=profile,
         treatments=build_treatments(treatments, rows, now, mmol),

@@ -39,13 +39,14 @@ def test_glucose_mmol_conversion() -> None:
 
 def test_iob_cob_from_openaps() -> None:
     status: dict = {}
+    now = datetime(2024, 1, 15, 12, 0, 0, tzinfo=UTC)
     ds = [
         {
-            "date": 999,
+            "date": int(now.timestamp() * 1000) - 60_000,
             "openaps": {"iob": {"iob": 1.25}, "cob": {"cob": 15.0}},
         }
     ]
-    data = parse_nightscout_payload(status, [], ds, [])
+    data = parse_nightscout_payload(status, [], ds, [], [], now)
     assert data.iob.total == 1.25
     assert data.cob == 15.0
 

@@ -174,7 +174,9 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
         key="loop_last_run",
         device_class=_TS,
         value_fn=lambda d: d.loop.last_run,
-        attr_fn=lambda d: _without_none({"algorithm": d.loop.algorithm, "reason": d.loop.reason}),
+        attr_fn=lambda d: _without_none(
+            {"stale": d.loop.stale, "algorithm": d.loop.algorithm, "reason": d.loop.reason}
+        ),
     ),
     Desc(
         key="eventual_bg",
