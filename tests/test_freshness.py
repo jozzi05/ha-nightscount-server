@@ -184,6 +184,67 @@ def test_indefinite_override_without_range() -> None:
     assert (tt.value, tt.ends_at, tt.insulin_needs_scale_factor) == (None, None, 1.2)
 
 
+INDEFINITE_OVERRIDE = {
+    "eventType": "Temporary Override",
+    "created_at": iso(ago(days=1)),
+    "durationType": "indefinite",
+    "correctionRange": [150, 150],
+}
+
+
+def test_expired_temp_target_does_not_hide_a_running_override() -> None:
+    expired = {
+        "eventType": "Temporary Target",
+        "created_at": iso(ago(hours=1)),
+        "duration": 30,
+        "targetBottom": 120,
+        "targetTop": 120,
+    }
+    cancel = {"eventType": "Temporary Target", "created_at": iso(ago(minutes=5)), "duration": 0}
+    for newer in (expired, cancel):
+        tt = parse_nightscout_payload({}, [], [], [], [INDEFINITE_OVERRIDE, newer], NOW)
+        assert tt.treatments.temp_target is not None
+        assert tt.treatments.temp_target.kind == "override"
+
+
+def test_running_temp_target_wins_over_override() -> None:
+    running = {
+        "eventType": "Temporary Target",
+        "created_at": iso(ago(minutes=10)),
+        "duration": 60,
+        "targetBottom": 90,
+        "targetTop": 90,
+    }
+    data = parse_nightscout_payload({}, [], [], [], [INDEFINITE_OVERRIDE, running], NOW)
+    tt = data.treatments.temp_target
+    assert tt is not None and (tt.kind, tt.value) == ("temporary_target", 90)
+
+
+def test_trio_override() -> None:
+    """Trio uploads overrides as "Exercise" (preset name in notes, no target)."""
+    trio = {
+        "eventType": "Exercise",
+        "created_at": iso(ago(hours=2)),
+        "duration": 43200,  # Trio's "indefinite": 30 days
+        "enteredBy": "Trio",
+        "notes": "Sport",
+    }
+    tt = parse_nightscout_payload({}, [], [], [], [trio], NOW).treatments.temp_target
+    assert tt is not None
+    assert (tt.kind, tt.reason, tt.value) == ("override", "Sport", None)
+    assert tt.ends_at == ago(hours=2) + timedelta(days=30)
+
+
+def test_careportal_exercise_is_not_an_override() -> None:
+    note = {
+        "eventType": "Exercise",
+        "created_at": iso(ago(minutes=10)),
+        "duration": 60,
+        "enteredBy": "Careportal",
+    }
+    assert parse_nightscout_payload({}, [], [], [], [note], NOW).treatments.temp_target is None
+
+
 def test_temp_target_units_guessed_from_size() -> None:
     tt = {
         "eventType": "Temporary Target",

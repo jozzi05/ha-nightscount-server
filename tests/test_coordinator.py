@@ -72,13 +72,17 @@ def test_one_query_per_change_type() -> None:
         assert (params["find[eventType]"], params["count"]) == (event_type, "1")
 
 
-def test_temp_target_query_includes_overrides() -> None:
-    types = [
-        v
-        for k, v in _params(treatment_queries(NOW)["temp_target"])
-        if k == "find[eventType][$in][]"
-    ]
-    assert types == ["Temporary Target", "Temporary Override"]
+def _event_types(path: str) -> list[str]:
+    return [v for k, v in _params(path) if k == "find[eventType][$in][]"]
+
+
+def test_overrides_have_their_own_query() -> None:
+    """A newer temporary target must not push a running override out of a count=1 query."""
+    queries = treatment_queries(NOW)
+    assert _event_types(queries["temp_target"]) == ["Temporary Target"]
+    assert _event_types(queries["override"]) == ["Temporary Override", "Exercise"]
+    # Long lookback: indefinite overrides can be weeks old.
+    assert dict(_params(queries["override"]))["find[created_at][$gte]"] == "2025-10-12T12:00:00Z"
 
 
 def test_devicestatus_seed_then_window() -> None:

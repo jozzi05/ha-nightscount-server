@@ -20,6 +20,7 @@ from .auth import auth_headers
 from .const import DEFAULT_DETAILS_INTERVAL, DOMAIN
 from .parsers import (
     CHANGE_EVENT_TYPES,
+    OVERRIDE_EVENT_TYPES,
     PROFILE_SWITCH_EVENT_TYPES,
     TEMP_TARGET_EVENT_TYPES,
     NightscoutData,
@@ -93,6 +94,9 @@ def treatment_queries(now: datetime) -> dict[str, str]:
     return {
         **changes,
         "temp_target": path(*event_types(TEMP_TARGET_EVENT_TYPES), since=since_recent),
+        # Separate from temporary targets, so a newer target cannot hide a
+        # running (possibly indefinite, so long-lived) override.
+        "override": path(*event_types(OVERRIDE_EVENT_TYPES), since=since_long, count=3),
         "temp_basal": path(("find[eventType]", "Temp Basal"), since=since_recent),
         "announcement": path(("find[eventType]", "Announcement"), since=since_long),
         "bolus": path(("find[insulin][$gt]", "0"), since=since_long),

@@ -1056,7 +1056,11 @@ def last_carbs(treatments: list[JsonDict]) -> Carbs | None:
     return Carbs(amount, _treatment_datetime(t), _str(t.get("eventType")))
 
 
-TEMP_TARGET_EVENT_TYPES = ("Temporary Target", "Temporary Override")
+TEMP_TARGET_EVENT_TYPES = ("Temporary Target",)
+# Loop: "Temporary Override" (with correctionRange, may be indefinite).
+# Trio: "Exercise" entered by Trio (preset name in notes, no target; an
+# indefinite override is uploaded as 30 days).
+OVERRIDE_EVENT_TYPES = ("Temporary Override", "Exercise")
 
 
 def _target_range(t: JsonDict, override: bool) -> tuple[float | None, float | None]:
@@ -1068,18 +1072,37 @@ def _target_range(t: JsonDict, override: bool) -> tuple[float | None, float | No
     return _num(t.get("targetBottom")), _num(t.get("targetTop"))
 
 
-def active_temp_target(treatments: list[JsonDict], now: datetime, mmol: bool) -> TempTarget | None:
-    """Running temporary target or Loop / Trio override, or ``None``.
+def _is_override(t: JsonDict) -> bool:
+    event_type = _event_type(t)
+    if event_type == "exercise":
+        # A Careportal "Exercise" note is not an override.
+        return str(t.get("enteredBy") or "").lower() == "trio"
+    return event_type == "temporary override"
 
-    A temporary target with duration 0 cancels; an override can be indefinite.
-    Targets scheduled to start later are not active yet.
+
+def active_temp_target(treatments: list[JsonDict], now: datetime, mmol: bool) -> TempTarget | None:
+    """Running temporary target, else running Loop / Trio override, else ``None``.
+
+    Each kind is judged by its own newest entry, so an expired temporary
+    target does not hide a running override. A temporary target with duration
+    0 cancels; an override can be indefinite. Targets scheduled to start later
+    are not active yet.
     """
     started = [t for t in treatments if (at := _treatment_datetime(t)) is not None and at <= now]
-    t = latest_treatment(started, event_type_in(TEMP_TARGET_EVENT_TYPES))
-    start = _treatment_datetime(t) if t else None
-    if t is None or start is None:
+    temp_target = latest_treatment(started, event_type_in(TEMP_TARGET_EVENT_TYPES))
+    override = latest_treatment(started, _is_override)
+    for t in (temp_target, override):
+        active = _active_target(t, now, mmol) if t else None
+        if active is not None:
+            return active
+    return None
+
+
+def _active_target(t: JsonDict, now: datetime, mmol: bool) -> TempTarget | None:
+    start = _treatment_datetime(t)
+    if start is None:
         return None
-    override = _event_type(t) == "temporary override"
+    override = _is_override(t)
     duration = _num(t.get("duration")) or 0.0
     indefinite = override and t.get("durationType") == "indefinite"
     if not indefinite and duration <= 0:
