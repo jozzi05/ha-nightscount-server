@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 import aiohttp
 from aiohttp import ClientTimeout
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .parsers import NightscoutData, parse_nightscout_payload
 
 _LOGGER = logging.getLogger(__name__)
+
+# Site changes happen every ~3 days, CGM sensors every 10-15 days. Nightscout v1
+# applies a short default date window when none is given, and a plain
+# ``count=N`` is filled by SMBs / temp basals, so query each event type directly.
+TREATMENT_LOOKBACK = timedelta(days=30)
+TREATMENT_EVENT_TYPES = ("Site Change", "Sensor Start", "Sensor Change")
+
+
+def treatment_query_path(event_type: str, since_iso: str) -> str:
+    """Build a treatments query for the latest treatment of one event type."""
+    params = {
+        "find[eventType]": event_type,
+        "find[created_at][$gte]": since_iso,
+        "count": "1",
+    }
+    return f"/api/v1/treatments.json?{urlencode(params)}"
 
 
 class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
@@ -98,18 +117,21 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         ds_list = ds_raw if isinstance(ds_raw, list) else []
 
         treatments_list: list = []
-        try:
-            tr_raw = await self._async_fetch_json(
-                session, "/api/v1/treatments.json?count=100"
-            )
-            treatments_list = tr_raw if isinstance(tr_raw, list) else []
-        except UpdateFailed as err:
-            err_key = err.args[0] if err.args else ""
-            if err_key == "authentication_failed":
-                raise
-            _LOGGER.debug("Nightscout treatments skipped: %s", err)
-        except Exception as err:
-            _LOGGER.debug("Nightscout treatments skipped: %s", err)
+        since_iso = (dt_util.utcnow() - TREATMENT_LOOKBACK).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for event_type in TREATMENT_EVENT_TYPES:
+            try:
+                tr_raw = await self._async_fetch_json(
+                    session, treatment_query_path(event_type, since_iso)
+                )
+                if isinstance(tr_raw, list):
+                    treatments_list.extend(tr_raw)
+            except UpdateFailed as err:
+                err_key = err.args[0] if err.args else ""
+                if err_key == "authentication_failed":
+                    raise
+                _LOGGER.debug("Nightscout treatments (%s) skipped: %s", event_type, err)
+            except Exception as err:
+                _LOGGER.debug("Nightscout treatments (%s) skipped: %s", event_type, err)
 
         return parse_nightscout_payload(
             status, entries_list, ds_list, profile_raw, treatments_list

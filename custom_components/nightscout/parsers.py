@@ -179,15 +179,25 @@ SITE_CHANGE_EVENT_TYPES = frozenset(
 )
 
 
+def _treatment_datetime(t: dict[str, Any]) -> datetime | None:
+    """Event time of a treatment (``mills``/``date`` ms, else ISO strings)."""
+    for key in ("mills", "date"):
+        v = t.get(key)
+        if isinstance(v, (int, float)):
+            return parse_iso_dt(v)
+    for key in ("created_at", "timestamp", "dateString"):
+        dt = parse_iso_dt(t.get(key))
+        if dt:
+            return dt
+    return None
+
+
 def _treatment_event_millis(t: dict[str, Any]) -> float:
     m = t.get("mills")
     if isinstance(m, (int, float)):
         return float(m)
-    for key in ("created_at", "timestamp", "dateString"):
-        dt = parse_iso_dt(t.get(key))
-        if dt:
-            return dt.timestamp() * 1000.0
-    return 0.0
+    dt = _treatment_datetime(t)
+    return dt.timestamp() * 1000.0 if dt else 0.0
 
 
 def _is_site_change_treatment(t: dict[str, Any]) -> bool:
@@ -205,11 +215,26 @@ def latest_site_change_from_treatments(treatments: list[dict[str, Any]]) -> date
     if not candidates:
         return None
     candidates.sort(key=_treatment_event_millis, reverse=True)
-    best = candidates[0]
-    m = best.get("mills")
-    if isinstance(m, (int, float)):
-        return parse_iso_dt(m)
-    return parse_iso_dt(best.get("created_at")) or parse_iso_dt(best.get("timestamp"))
+    return _treatment_datetime(candidates[0])
+
+
+SENSOR_START_EVENT_TYPES = frozenset({"sensor start", "sensor change"})
+
+
+def _is_sensor_start_treatment(t: dict[str, Any]) -> bool:
+    et = str(t.get("eventType", "")).strip().lower()
+    return et in SENSOR_START_EVENT_TYPES
+
+
+def latest_sensor_start_from_treatments(
+    treatments: list[dict[str, Any]],
+) -> datetime | None:
+    """Return timestamp of the most recent Sensor Start / Sensor Change treatment."""
+    candidates = [t for t in treatments if isinstance(t, dict) and _is_sensor_start_treatment(t)]
+    if not candidates:
+        return None
+    candidates.sort(key=_treatment_event_millis, reverse=True)
+    return _treatment_datetime(candidates[0])
 
 
 def parse_sensor_timestamp(devicestatus: dict[str, Any]) -> datetime | None:
@@ -325,8 +350,9 @@ def parse_nightscout_payload(
     cob_val: float | None = None
     reservoir: float | None = None
     pump_batt: float | None = None
-    cannula_at: datetime | None = None
-    sensor_at: datetime | None = None
+    # Treatments do not depend on devicestatus being present.
+    cannula_at: datetime | None = latest_site_change_from_treatments(treatments_list)
+    sensor_at: datetime | None = latest_sensor_start_from_treatments(treatments_list)
 
     if isinstance(ds_row, dict):
         openaps = ds_row.get("openaps")
@@ -335,10 +361,8 @@ def parse_nightscout_payload(
             cob_val = cob_from_openaps(openaps)
         pump_batt = parse_pump_battery_percent(ds_row)
         reservoir = parse_reservoir(ds_row)
-        cannula_at = latest_site_change_from_treatments(treatments_list) or parse_cannula_timestamp(
-            ds_row
-        )
-        sensor_at = parse_sensor_timestamp(ds_row)
+        cannula_at = cannula_at or parse_cannula_timestamp(ds_row)
+        sensor_at = sensor_at or parse_sensor_timestamp(ds_row)
 
     profile_name = parse_active_profile(profile_raw, status)
     version = status.get("version") if isinstance(status.get("version"), str) else None
