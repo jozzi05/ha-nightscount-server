@@ -6,6 +6,7 @@ UTC = timezone.utc
 
 from custom_components.nightscout.parsers import (
     MMOL_CONVERSION,
+    latest_sensor_start_from_treatments,
     latest_site_change_from_treatments,
     parse_cannula_timestamp,
     parse_iso_dt,
@@ -103,3 +104,23 @@ def test_last_reading_timestamp() -> None:
     entries = [{"type": "sgv", "sgv": 100, "date": ms}]
     data = parse_nightscout_payload(status, entries, [], [])
     assert data.last_reading_at == ts
+
+
+def test_sensor_start_from_treatments_picks_latest_start_or_change() -> None:
+    start = {"eventType": "Sensor Start", "created_at": "2024-01-01T08:00:00.000Z"}
+    change = {"eventType": "Sensor Change", "created_at": "2024-01-05T08:00:00Z"}
+    other = {"eventType": "Site Change", "created_at": "2024-01-06T08:00:00Z"}
+    dt = latest_sensor_start_from_treatments([start, change, other])
+    assert dt == datetime(2024, 1, 5, 8, 0, 0, tzinfo=UTC)
+
+
+def test_treatment_timestamps_without_devicestatus() -> None:
+    """Regression: cannula/sensor stayed unavailable when only treatments had the data."""
+    status = {"settings": {"units": "mg/dl"}}
+    treatments = [
+        {"eventType": "Site Change", "created_at": "2024-01-03T10:00:00Z"},
+        {"eventType": "Sensor Start", "created_at": "2024-01-01T09:30:00Z"},
+    ]
+    data = parse_nightscout_payload(status, [], [], [], treatments)
+    assert data.cannula_changed_at == datetime(2024, 1, 3, 10, 0, 0, tzinfo=UTC)
+    assert data.sensor_started_at == datetime(2024, 1, 1, 9, 30, 0, tzinfo=UTC)
