@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 
 import pytest
@@ -63,6 +64,21 @@ async def test_other_failures_are_plain_update_errors(
         await _fetch(hass)
     assert not isinstance(err.value, NightscoutAuthError)
     assert str(err.value).startswith(message)
+
+
+async def test_hex_secret_falls_back_to_hashed(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    """A 40-hex API secret is sent as is first; when refused, hashed, and that sticks."""
+    secret = "0123456789abcdef0123456789abcdef01234567"
+    hashed = hashlib.sha1(secret.encode()).hexdigest()
+    aioclient_mock.get(URL, status=401)
+    coord = _coordinator(hass, secret)
+    with pytest.raises(NightscoutAuthError):
+        await coord._async_fetch_required(async_get_clientsession(hass), STATUS_PATH)
+    sent = [headers["api-secret"] for *_, headers in aioclient_mock.mock_calls]
+    assert sent == [secret, hashed]
+    assert coord._headers() == {"api-secret": hashed}
 
 
 async def test_hashed_secret_header_is_sent(

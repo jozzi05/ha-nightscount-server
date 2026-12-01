@@ -86,9 +86,9 @@ def test_overrides_have_their_own_query() -> None:
 
 
 def test_devicestatus_seed_then_window() -> None:
-    assert dict(_params(devicestatus_path(NOW, seed=True))) == {"count": "48"}
+    assert dict(_params(devicestatus_path(NOW, seed=True))) == {"count": "12"}
     window = dict(_params(devicestatus_path(NOW, seed=False)))
-    assert window == {"find[created_at][$gte]": "2026-01-10T09:00:00Z", "count": "48"}
+    assert window == {"find[created_at][$gte]": "2026-01-10T09:00:00Z", "count": "12"}
 
 
 # --- Treatment fetching -------------------------------------------------------
@@ -162,6 +162,20 @@ async def test_failed_slow_query_keeps_last_result_and_retries_next_poll(
     assert "change_site_change" in failing.calls  # retried on the next poll, not in 10 min
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1  # first failure warns, repeats are debug
+
+
+async def test_failing_slow_query_backs_off(hass: HomeAssistant) -> None:
+    coord = _coordinator(hass)
+    await _poll(coord, FakeNightscout(_ok()))
+    failing = FakeNightscout(_ok(announcement=UpdateFailed("http_502")))
+    asked = []
+    for minute in range(10, 20):  # due at 10, then fails every time it is asked
+        await _poll(coord, failing, NOW + timedelta(minutes=minute))
+        if "announcement" in failing.calls:
+            asked.append(minute)
+    assert asked == [10, 11, 13, 17]  # retried after 1, 2, 4 minutes...
+    await _poll(coord, FakeNightscout(_ok()), NOW + timedelta(minutes=25))
+    assert coord._due("announcement", NOW + timedelta(minutes=26)) is False  # back to normal
 
 
 async def test_failed_fast_query_keeps_last_result(hass: HomeAssistant) -> None:
@@ -351,6 +365,22 @@ async def test_devicestatus_window_after_seed_and_rows_remembered(
     assert data.loop.last_run == p.ago(minutes=2)
     assert data.loop.stale is True
     assert data.iob.total is None
+
+
+async def test_loop_row_pushed_out_by_a_busy_uploader_is_remembered(
+    hass: HomeAssistant, server: FakeServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """devicestatus count is small: a frequent second uploader can fill a page."""
+    coord = _coordinator(hass)
+    await _update(coord, server, NOW, monkeypatch)
+    later = NOW + timedelta(minutes=1)
+    server.devicestatus = [
+        {"created_at": p.iso(later - timedelta(seconds=5 * i)), "device": "busy", "uploaderBattery": 50}
+        for i in range(12)
+    ]
+    data = await _update(coord, server, later, monkeypatch)
+    assert data.iob.total == 2.31  # newest loop row from the previous poll
+    assert data.loop.stale is False
 
 
 async def test_diagnostics_has_state_but_no_url(

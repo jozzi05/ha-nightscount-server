@@ -124,7 +124,7 @@ More examples: [docs/automations.md](docs/automations.md).
 
 **Does it write to Nightscout?** No. It only reads.
 
-**How many requests does it make?** At the defaults: 7 small requests per poll (every 60 s) for glucose, recent device status, temp target, override, temp basal, last bolus and last carbs, plus 9 every 10 minutes for the profile, status, device changes, announcements and Profile Switch. Raise either interval in the options to send fewer.
+**How many requests does it make?** At the defaults: 7 small requests per poll (at most 12 device status records each time) (every 60 s) for glucose, recent device status, temp target, override, temp basal, last bolus and last carbs, plus 9 every 10 minutes for the profile, status, device changes, announcements and Profile Switch. Raise either interval in the options to send fewer.
 
 **Is the official Home Assistant Nightscout integration the same?** No. The built-in integration exposes glucose only. This one adds IOB, COB, loop, basal, profile and treatment sensors.
 

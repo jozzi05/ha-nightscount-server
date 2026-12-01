@@ -16,7 +16,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .auth import auth_headers
+from .auth import auth_header_candidates
 from .const import DEFAULT_DETAILS_INTERVAL, DOMAIN
 from .parsers import (
     CHANGE_EVENT_TYPES,
@@ -59,7 +59,12 @@ ENTRIES_PATH = "/api/v1/entries.json?count=24"
 # The window filters on the uploader's created_at, so it is wide enough to
 # absorb a phone clock that is behind; ``count`` still caps the payload.
 DEVICESTATUS_WINDOW = timedelta(hours=3)
-DEVICESTATUS_COUNT = 48
+# Only the newest rows matter (current = last 15 minutes) and AAPS rows are
+# large, so keep this small: rows seen in earlier polls are remembered.
+DEVICESTATUS_COUNT = 12
+# A failing slow item is retried after 1, 2, 4... minutes, at most every
+# details_interval, instead of on every poll.
+RETRY_AFTER = timedelta(minutes=1)
 
 
 class NightscoutAuthError(UpdateFailed):
@@ -155,6 +160,10 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         # Last successful fetch per slow item (treatment queries, profile, status).
         self._fetched_at: dict[str, datetime] = {}
         self._failing: set[str] = set()
+        self._retry_at: dict[str, datetime] = {}
+        self._retries: dict[str, int] = {}
+        self._auth_candidates = auth_header_candidates(api_secret)
+        self._auth_index = 0
         self._profile: object = None
         self._status: dict[str, Any] | None = None
         self._seeded = False
@@ -168,14 +177,22 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         return self._url
 
     def _headers(self) -> dict[str, str]:
-        return auth_headers(self._api_secret)
+        return self._auth_candidates[self._auth_index]
 
     async def _async_fetch_json(self, session: aiohttp.ClientSession, path: str) -> Any:
         url = f"{self._url}{path}"
         timeout = ClientTimeout(total=30)
+        index = self._auth_index
         try:
-            async with session.get(url, headers=self._headers(), timeout=timeout) as resp:
+            async with session.get(
+                url, headers=self._auth_candidates[index], timeout=timeout
+            ) as resp:
                 if resp.status in (401, 403):
+                    # A secret that looks like a token / hash: try it hashed.
+                    if index == self._auth_index and index + 1 < len(self._auth_candidates):
+                        self._auth_index += 1
+                    if self._auth_index != index:
+                        return await self._async_fetch_json(session, path)
                     raise NightscoutAuthError("authentication_failed")
                 if resp.status >= 400:
                     raise UpdateFailed(f"http_{resp.status}")
@@ -196,8 +213,20 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
 
     def _due(self, name: str, now: datetime) -> bool:
         """Whether slow data ``name`` should be fetched again."""
+        if name in self._retry_at:
+            return now >= self._retry_at[name]
         last = self._fetched_at.get(name)
         return last is None or now - last >= self._details_interval
+
+    def _schedule_retry(self, name: str, now: datetime) -> None:
+        """Back off a failing slow item: 1, 2, 4... minutes, capped."""
+        tries = self._retries.get(name, 0)
+        self._retries[name] = tries + 1
+        self._retry_at[name] = now + min(RETRY_AFTER * 2**tries, self._details_interval)
+
+    def _clear_retry(self, name: str) -> None:
+        self._retry_at.pop(name, None)
+        self._retries.pop(name, None)
 
     def _record_failure(self, name: str, err: Exception) -> None:
         # First failure of a query at WARNING, repeats at DEBUG.
@@ -211,6 +240,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
             _LOGGER.info("Nightscout %s works again", name)
         if slow:
             self._fetched_at[name] = now
+            self._clear_retry(name)
 
     async def _async_fetch_treatments(
         self, session: aiohttp.ClientSession, now: datetime
@@ -218,7 +248,8 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
         """Run the due treatment queries in parallel; optional except for auth.
 
         Slow queries run every ``details_interval``; a failed one is retried
-        on the next poll and its last good result is used meanwhile.
+        with backoff (``_schedule_retry``) and its last good result is used
+        meanwhile.
         """
         queries = {
             name: path
@@ -242,10 +273,14 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
                 self._treatment_cache[name] = [t for t in res if isinstance(t, dict)]
                 if name in SLOW_TREATMENT_QUERIES:
                     self._fetched_at[name] = now
+                    self._clear_retry(name)
                 self._record_success(f"treatments ({name})", now, slow=False)
+                continue
             else:
-                # An error object or null: keep the last result, retry next poll.
+                # An error object or null: keep the last result and retry.
                 self._record_failure(f"treatments ({name})", UpdateFailed("unexpected_payload"))
+            if name in SLOW_TREATMENT_QUERIES:
+                self._schedule_retry(name, now)
         return [t for rows in self._treatment_cache.values() for t in rows]
 
     async def _async_fetch_profile(self, session: aiohttp.ClientSession, now: datetime) -> None:
@@ -258,6 +293,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
             if self._profile is None or isinstance(err, NightscoutAuthError):
                 raise
             self._record_failure("profile", err)
+            self._schedule_retry("profile", now)
         else:
             self._record_success("profile", now, slow=True)
 
@@ -275,6 +311,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
             if self._status is None or isinstance(err, NightscoutAuthError):
                 raise
             self._record_failure("status", err)
+            self._schedule_retry("status", now)
             return
         if isinstance(raw, dict):
             self._status = raw
@@ -283,6 +320,7 @@ class NightscoutCoordinator(DataUpdateCoordinator[NightscoutData]):
             raise UpdateFailed("unexpected_status_payload")
         else:
             self._record_failure("status", UpdateFailed("unexpected_payload"))
+            self._schedule_retry("status", now)
 
     def _remember_rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Merge fetched rows with the remembered newest loop / pump / uploader rows."""
