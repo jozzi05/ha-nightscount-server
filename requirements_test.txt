@@ -1,4 +1,6 @@
-pytest>=8.0.0
-pytest-asyncio>=0.23.0
-pytest-homeassistant-custom-component>=0.13.0
-homeassistant>=2024.1.0
+# Pinned so a new Home Assistant release cannot break CI on unrelated PRs;
+# Dependabot can bump these. pytest-homeassistant-custom-component pins
+# homeassistant and pytest themselves.
+pytest-homeassistant-custom-component==0.13.375
+ruff==0.17.6
+mypy==2.4.1
