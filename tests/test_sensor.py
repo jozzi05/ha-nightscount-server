@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,11 +28,15 @@ TRANSLATIONS = Path(__file__).parents[1] / "custom_components/nightscout/transla
 
 def _data(units: str = "mg/dl") -> NightscoutData:
     status = {**p.STATUS, "settings": {**p.STATUS["settings"], "units": units}}
-    return parse_nightscout_payload(status, p.ENTRIES, p.DEVICESTATUS, p.PROFILE, p.TREATMENTS, p.NOW)
+    return parse_nightscout_payload(
+        status, p.ENTRIES, p.DEVICESTATUS, p.PROFILE, p.TREATMENTS, p.NOW
+    )
 
 
-def _sensors(data: NightscoutData | None) -> dict[str, NightscoutSensor]:
-    coordinator: Any = SimpleNamespace(data=data, base_url="https://ns.example")
+def _sensors(data: NightscoutData | None, *, ok: bool = True) -> dict[str, NightscoutSensor]:
+    coordinator: Any = SimpleNamespace(
+        data=data, base_url="https://ns.example", last_update_success=ok
+    )
     entry: Any = SimpleNamespace(unique_id="ns.example", entry_id="entry", title="ns.example")
     return {d.key: NightscoutSensor(coordinator, entry, d) for d in SENSORS}
 
@@ -103,14 +108,20 @@ def test_missing_value_is_unavailable_except_temp_target() -> None:
 
 def test_attributes() -> None:
     sensors = _sensors(_data())
-    assert sensors["glucose"].extra_state_attributes == {"direction": "FortyFiveUp", "raw_mgdl": 142.0}
+    assert sensors["glucose"].extra_state_attributes == {
+        "direction": "FortyFiveUp",
+        "raw_mgdl": 142.0,
+    }
     assert sensors["predicted_min"].extra_state_attributes == {
         "in_minutes": 28,
         "curve": "IOB",
         "horizon_minutes": 60,
         "curves": ["IOB", "UAM"],
     }
-    assert sensors["basal_current"].extra_state_attributes == {"temp_basal_active": True, "source": "pump"}
+    assert sensors["basal_current"].extra_state_attributes == {
+        "temp_basal_active": True,
+        "source": "pump",
+    }
     assert sensors["uploader_battery"].extra_state_attributes == {
         "charging": False,
         "device": "openaps://phone",
@@ -122,5 +133,39 @@ def test_attributes() -> None:
     assert sensors["iob"].extra_state_attributes == {}
 
 
-def test_reason_is_not_recorded() -> None:
-    assert "reason" in NightscoutSensor._unrecorded_attributes
+def test_failed_poll_makes_everything_unavailable() -> None:
+    """Nightscout down / secret rejected: last values must not look current."""
+    for key, sensor in _sensors(_data(), ok=False).items():
+        assert sensor.available is False, key
+
+
+def test_trend_is_an_enum_with_translated_states() -> None:
+    names = json.loads(TRANSLATIONS.read_text())["entity"]["sensor"]["trend"]["state"]
+    trend = next(d for d in SENSORS if d.key == "trend")
+    assert trend.options is not None
+    assert set(trend.options) == set(names)
+    assert _sensors(_data())["trend"].native_value == "forty_five_up"
+
+
+def test_profile_switch_attributes() -> None:
+    switch = {
+        "eventType": "Profile Switch",
+        "created_at": p.iso(p.ago(hours=1)),
+        "profile": "Main",
+        "profileJson": p.PROFILE[1]["store"]["Main"],
+        "percentage": 80,
+    }
+    data = parse_nightscout_payload(
+        p.STATUS, p.ENTRIES, p.DEVICESTATUS, p.PROFILE, [*p.TREATMENTS, switch], p.NOW
+    )
+    attrs = _sensors(data)["active_profile"].extra_state_attributes
+    assert attrs == {"percentage": 80, "timeshift_hours": 0}
+
+
+def test_stale_glucose_keeps_last_reading_available() -> None:
+    later = p.NOW + timedelta(hours=1)
+    data = parse_nightscout_payload(p.STATUS, p.ENTRIES, [], [], [], later)
+    sensors = _sensors(data)
+    assert sensors["glucose"].available is False
+    assert sensors["last_reading"].available is True
+    assert sensors["last_reading"].extra_state_attributes == {"stale": True}

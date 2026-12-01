@@ -88,7 +88,19 @@
         "name": "Insulin on board (net basal)"
       },
       "trend": {
-        "name": "Glucose trend"
+        "name": "Glucose trend",
+        "state": {
+          "double_up": "Rising fast",
+          "single_up": "Rising",
+          "forty_five_up": "Rising slowly",
+          "flat": "Steady",
+          "forty_five_down": "Falling slowly",
+          "single_down": "Falling",
+          "double_down": "Falling fast",
+          "none": "None",
+          "not_computable": "Not computable",
+          "rate_out_of_range": "Rate out of range"
+        }
       },
       "cgm_device": {
         "name": "CGM device"

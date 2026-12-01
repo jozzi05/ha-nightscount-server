@@ -11,6 +11,7 @@ pytest.importorskip("pytest_homeassistant_custom_component")
 from homeassistant.config_entries import SOURCE_REAUTH
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import InvalidData
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -117,6 +118,13 @@ async def test_details_interval_is_validated(hass: HomeAssistant) -> None:
         await hass.config_entries.options.async_configure(
             flow["flow_id"], {"scan_interval": 60, "details_interval": 0}
         )
+
+
+async def test_device_is_a_service_with_version(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    [device] = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert (device.model, device.sw_version) == ("Nightscout", "15.0.7")
+    assert device.entry_type is dr.DeviceEntryType.SERVICE
 
 
 async def test_reauth_updates_the_secret(hass: HomeAssistant) -> None:

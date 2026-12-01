@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -16,7 +17,7 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -34,7 +35,7 @@ ValueFn = Callable[[NightscoutData], StateType | datetime]
 AttrFn = Callable[[NightscoutData], dict[str, Any]]
 
 
-class UnitKind:
+class UnitKind(StrEnum):
     """How a sensor's unit / precision follows the Nightscout display unit."""
 
     FIXED = "fixed"
@@ -49,7 +50,7 @@ class NightscoutSensorEntityDescription(SensorEntityDescription):
 
     value_fn: ValueFn
     attr_fn: AttrFn | None = None
-    unit_kind: str = UnitKind.FIXED
+    unit_kind: UnitKind = UnitKind.FIXED
     # Stay available with state "unknown" when there is no value, because
     # "nothing" is meaningful (no temporary target running).
     always_available: bool = False
@@ -85,14 +86,39 @@ def _temp_target_attrs(d: NightscoutData) -> dict[str, Any]:
     tt = d.treatments.temp_target
     if tt is None:
         return {"active": False}
-    return {
-        "active": True,
-        "target_bottom": tt.target_bottom,
-        "target_top": tt.target_top,
-        "reason": tt.reason,
-        "started_at": tt.started_at,
-        "ends_at": tt.ends_at,
-    }
+    return _without_none(
+        {
+            "active": True,
+            "kind": tt.kind,
+            "target_bottom": tt.target_bottom,
+            "target_top": tt.target_top,
+            "reason": tt.reason,
+            "started_at": tt.started_at,
+            "ends_at": tt.ends_at,
+            "insulin_needs_scale_factor": tt.insulin_needs_scale_factor,
+        }
+    )
+
+
+def _profile_attrs(d: NightscoutData) -> dict[str, Any]:
+    return _without_none(
+        {"percentage": d.profile.percentage, "timeshift_hours": d.profile.timeshift_hours}
+    )
+
+
+# Nightscout trend directions -> enum states (translated in en.json).
+TREND_STATES: dict[str, str] = {
+    "DoubleUp": "double_up",
+    "SingleUp": "single_up",
+    "FortyFiveUp": "forty_five_up",
+    "Flat": "flat",
+    "FortyFiveDown": "forty_five_down",
+    "SingleDown": "single_down",
+    "DoubleDown": "double_down",
+    "NONE": "none",
+    "NOT COMPUTABLE": "not_computable",
+    "RATE OUT OF RANGE": "rate_out_of_range",
+}
 
 
 def _last_bolus_attrs(d: NightscoutData) -> dict[str, Any]:
@@ -138,8 +164,18 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
         ),
     ),
     Desc(key="delta", state_class=_M, unit_kind=UnitKind.DELTA, value_fn=lambda d: d.cgm.delta),
-    Desc(key="trend", value_fn=lambda d: d.cgm.direction),
-    Desc(key="last_reading", device_class=_TS, value_fn=lambda d: d.cgm.last_reading_at),
+    Desc(
+        key="trend",
+        device_class=SensorDeviceClass.ENUM,
+        options=list(TREND_STATES.values()),
+        value_fn=lambda d: TREND_STATES.get(d.cgm.direction or ""),
+    ),
+    Desc(
+        key="last_reading",
+        device_class=_TS,
+        value_fn=lambda d: d.cgm.last_reading_at,
+        attr_fn=lambda d: _without_none({"stale": d.cgm.stale}),
+    ),
     Desc(
         key="cgm_device",
         entity_registry_enabled_default=False,
@@ -254,7 +290,7 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
         value_fn=lambda d: d.basal.temp_remaining,
     ),
     # --- Profile (scheduled now)
-    Desc(key="active_profile", value_fn=lambda d: d.active_profile),
+    Desc(key="active_profile", value_fn=lambda d: d.active_profile, attr_fn=_profile_attrs),
     Desc(
         key="profile_isf",
         suggested_display_precision=1,
@@ -281,6 +317,7 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
         key="profile_dia",
         entity_registry_enabled_default=False,
         native_unit_of_measurement=UnitOfTime.HOURS,
+        device_class=SensorDeviceClass.DURATION,
         entity_category=_DIAG,
         value_fn=lambda d: d.profile.dia,
     ),
@@ -352,6 +389,7 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
     Desc(
         key="pump_battery",
         native_unit_of_measurement=PERCENTAGE,
+        device_class=SensorDeviceClass.BATTERY,
         state_class=_M,
         value_fn=lambda d: d.devices.pump_battery,
     ),
@@ -416,8 +454,8 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
 
     entity_description: NightscoutSensorEntityDescription
     _attr_has_entity_name = True
-    # The algorithm's reason text changes every loop run; keep it out of history.
-    _unrecorded_attributes = frozenset({"reason"})
+    # These change with every reading / loop run and are only useful live.
+    _unrecorded_attributes = frozenset({"reason", "in_minutes", "curve", "curves", "raw_mgdl"})
 
     def __init__(
         self,
@@ -453,10 +491,10 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
         """Precision follows the display unit for glucose-valued sensors."""
         data = self.coordinator.data
         kind = self.entity_description.unit_kind
-        if data is None or kind in (UnitKind.FIXED, UnitKind.ISF):
+        if data is None or kind == UnitKind.FIXED:
             return self.entity_description.suggested_display_precision
         mmol = data.glucose_unit == MMOL_UNIT
-        if kind == UnitKind.DELTA:
+        if kind in (UnitKind.DELTA, UnitKind.ISF):
             return 2 if mmol else 1
         return 1 if mmol else 0
 
@@ -468,7 +506,13 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
 
     @property
     def available(self) -> bool:
-        """Available when Nightscout has this value (or "none" is meaningful)."""
+        """Available when the last poll worked and Nightscout has this value.
+
+        A failed poll makes everything unavailable instead of showing the last
+        values as current (``CoordinatorEntity.available``).
+        """
+        if not super().available:
+            return False
         data = self.coordinator.data
         if data is None:
             return False
@@ -493,6 +537,8 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
             identifiers={(DOMAIN, self._config_entry.entry_id)},
             name=self._config_entry.title,
             manufacturer="Nightscout",
-            model=version or "Nightscout",
+            model="Nightscout",
+            sw_version=version,
+            entry_type=DeviceEntryType.SERVICE,
             configuration_url=self.coordinator.base_url,
         )
