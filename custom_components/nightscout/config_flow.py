@@ -18,7 +18,7 @@ from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .auth import auth_headers
+from .auth import auth_header_candidates
 from .const import (
     CONF_ALLOW_HTTP,
     CONF_API_SECRET,
@@ -53,22 +53,31 @@ async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str,
     """Validate user input and return title for the entry."""
     url = normalize_nightscout_url(data[CONF_URL], allow_http=data.get(CONF_ALLOW_HTTP, False))
     session = async_get_clientsession(hass)
-    headers = auth_headers(data.get(CONF_API_SECRET))
     timeout = ClientTimeout(total=30)
 
-    # status.json can be readable while the data is not, so check entries too.
-    for path in ("/api/v1/status.json", "/api/v1/entries.json?count=1"):
+    async def check(headers: dict[str, str]) -> None:
+        # status.json can be readable while the data is not, so check entries too.
+        for path in ("/api/v1/status.json", "/api/v1/entries.json?count=1"):
+            try:
+                async with session.get(f"{url}{path}", headers=headers, timeout=timeout) as resp:
+                    if resp.status in (401, 403):
+                        raise InvalidAuth
+                    if resp.status >= 400:
+                        raise CannotConnect
+                    await resp.json()
+            except InvalidAuth:
+                raise
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+                raise CannotConnect from err
+
+    candidates = auth_header_candidates(data.get(CONF_API_SECRET))
+    for index, headers in enumerate(candidates):
         try:
-            async with session.get(f"{url}{path}", headers=headers, timeout=timeout) as resp:
-                if resp.status in (401, 403):
-                    raise InvalidAuth
-                if resp.status >= 400:
-                    raise CannotConnect
-                await resp.json()
+            await check(headers)
+            break
         except InvalidAuth:
-            raise
-        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
-            raise CannotConnect from err
+            if index == len(candidates) - 1:
+                raise
 
     parsed = urlparse(url)
     title = parsed.netloc or url
