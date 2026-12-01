@@ -55,7 +55,7 @@ npm ci
 npm run lint && npm run format:check && npm test
 ```
 
-- **Python 3.11+** and **Home Assistant ≥ 2024.1.0** for full test suite (`tests/test_validate_input.py` skips without HA).
+- **Python 3.14** for development and CI (current Home Assistant and `pytest-homeassistant-custom-component` need it). Runtime code must stay compatible with **Python 3.11+** because `hacs.json` allows **Home Assistant ≥ 2024.1.0**. `tests/test_validate_input.py` skips without HA.
 - **Frontend:** Vitest unit tests (`src/**/*.test.ts`) and browser component tests (`src/**/*.browser.test.ts`) via Vitest browser mode + Playwright.
 - `parsers.py` and `url.py` are intentionally **HA-free** — prefer unit tests there for parsing/URL logic.
 - Bump **`manifest.json` `version`** when releasing; tags drive GitHub release workflows (`.github/workflows/prepare-release.yml`, `publish-release.yml`).

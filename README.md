@@ -121,7 +121,7 @@ pip install -r requirements_test.txt
 pytest
 ```
 
-URL and Nightscout payload parsing tests run with **pytest** alone (`pip install pytest pytest-asyncio`). Tests that exercise config-flow helpers need **Home Assistant** installed on **Python 3.11+**; without it, `tests/test_validate_input.py` is skipped automatically.
+URL and Nightscout payload parsing tests run with **pytest** alone (`pip install pytest pytest-asyncio`). Tests that exercise config-flow helpers need **Home Assistant** installed; without it, `tests/test_validate_input.py` is skipped automatically. Develop on **Python 3.14** (pinned in `.tool-versions` and CI), the version current Home Assistant runs on. The integration itself stays compatible with Python 3.11+ (Home Assistant 2024.1+).
 
 ## License and disclaimer
 
