@@ -140,7 +140,12 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
     Desc(key="delta", state_class=_M, unit_kind=UnitKind.DELTA, value_fn=lambda d: d.cgm.delta),
     Desc(key="trend", value_fn=lambda d: d.cgm.direction),
     Desc(key="last_reading", device_class=_TS, value_fn=lambda d: d.cgm.last_reading_at),
-    Desc(key="cgm_device", entity_category=_DIAG, value_fn=lambda d: d.cgm.device),
+    Desc(
+        key="cgm_device",
+        entity_registry_enabled_default=False,
+        entity_category=_DIAG,
+        value_fn=lambda d: d.cgm.device,
+    ),
     # --- Insulin / carbs on board
     Desc(
         key="iob",
@@ -274,6 +279,7 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
     ),
     Desc(
         key="profile_dia",
+        entity_registry_enabled_default=False,
         native_unit_of_measurement=UnitOfTime.HOURS,
         entity_category=_DIAG,
         value_fn=lambda d: d.profile.dia,
@@ -357,28 +363,37 @@ SENSORS: tuple[NightscoutSensorEntityDescription, ...] = (
         value_fn=lambda d: d.devices.uploader_battery,
         attr_fn=_uploader_attrs,
     ),
-    Desc(key="pump_status", entity_category=_DIAG, value_fn=lambda d: d.devices.pump_status),
+    Desc(
+        key="pump_status",
+        entity_registry_enabled_default=False,
+        entity_category=_DIAG,
+        value_fn=lambda d: d.devices.pump_status,
+    ),
     # --- Nightscout thresholds
     Desc(
         key="threshold_low",
+        entity_registry_enabled_default=False,
         entity_category=_DIAG,
         unit_kind=UnitKind.GLUCOSE,
         value_fn=lambda d: d.thresholds.low,
     ),
     Desc(
         key="threshold_target_low",
+        entity_registry_enabled_default=False,
         entity_category=_DIAG,
         unit_kind=UnitKind.GLUCOSE,
         value_fn=lambda d: d.thresholds.target_low,
     ),
     Desc(
         key="threshold_target_high",
+        entity_registry_enabled_default=False,
         entity_category=_DIAG,
         unit_kind=UnitKind.GLUCOSE,
         value_fn=lambda d: d.thresholds.target_high,
     ),
     Desc(
         key="threshold_high",
+        entity_registry_enabled_default=False,
         entity_category=_DIAG,
         unit_kind=UnitKind.GLUCOSE,
         value_fn=lambda d: d.thresholds.high,

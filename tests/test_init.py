@@ -1,4 +1,4 @@
-"""Full setup in a test Home Assistant: entity ids and names."""
+"""Full setup in a test Home Assistant: entity ids, names and defaults."""
 
 from __future__ import annotations
 
@@ -20,6 +20,16 @@ from custom_components.nightscout.const import CONF_URL, DOMAIN
 from custom_components.nightscout.parsers import parse_nightscout_payload
 from custom_components.nightscout.sensor import SENSORS
 from tests import payloads as p
+
+DISABLED_BY_DEFAULT = {
+    "cgm_device",
+    "profile_dia",
+    "pump_status",
+    "threshold_low",
+    "threshold_target_low",
+    "threshold_target_high",
+    "threshold_high",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -69,3 +79,14 @@ async def test_friendly_names_come_from_translations(hass: HomeAssistant) -> Non
     assert iob is not None
     assert iob.attributes["friendly_name"] == "ns.example.com Insulin on board (total)"
     assert iob.state == "2.31"
+
+
+async def test_rarely_needed_sensors_are_disabled_by_default(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    registry = er.async_get(hass)
+    disabled = {
+        e.unique_id.removeprefix("ns.example.com_")
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if e.disabled_by is not None
+    }
+    assert disabled == DISABLED_BY_DEFAULT
