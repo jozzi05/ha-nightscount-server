@@ -1,0 +1,71 @@
+"""Full setup in a test Home Assistant: entity ids and names."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+pytest.importorskip("pytest_homeassistant_custom_component")
+
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    MockModule,
+    mock_integration,
+)
+
+from custom_components.nightscout.const import CONF_URL, DOMAIN
+from custom_components.nightscout.parsers import parse_nightscout_payload
+from custom_components.nightscout.sensor import SENSORS
+from tests import payloads as p
+
+
+@pytest.fixture(autouse=True)
+def _custom_integrations(enable_custom_integrations: None) -> None:
+    """Let Home Assistant load custom_components/nightscout."""
+
+
+async def _setup(hass: HomeAssistant) -> MockConfigEntry:
+    # The card's frontend dependencies are not under test here.
+    for dependency in ("http", "frontend", "lovelace"):
+        mock_integration(hass, MockModule(dependency))
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="ns.example.com",
+        unique_id="ns.example.com",
+        data={CONF_URL: "https://ns.example.com"},
+    )
+    entry.add_to_hass(hass)
+    data = parse_nightscout_payload(
+        p.STATUS, p.ENTRIES, p.DEVICESTATUS, p.PROFILE, p.TREATMENTS, p.NOW
+    )
+    with (
+        patch("custom_components.nightscout._async_register_frontend", AsyncMock()),
+        patch(
+            "custom_components.nightscout.coordinator.NightscoutCoordinator._async_update_data",
+            AsyncMock(return_value=data),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+    return entry
+
+
+async def test_entity_ids_are_short_and_stable(hass: HomeAssistant) -> None:
+    entry = await _setup(hass)
+    registry = er.async_get(hass)
+    ids = {
+        e.unique_id.removeprefix("ns.example.com_"): e.entity_id
+        for e in er.async_entries_for_config_entry(registry, entry.entry_id)
+    }
+    assert ids == {d.key: f"sensor.ns_example_com_{d.key}" for d in SENSORS}
+
+
+async def test_friendly_names_come_from_translations(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    iob = hass.states.get("sensor.ns_example_com_iob")
+    assert iob is not None
+    assert iob.attributes["friendly_name"] == "ns.example.com Insulin on board (total)"
+    assert iob.state == "2.31"

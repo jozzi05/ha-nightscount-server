@@ -20,6 +20,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import slugify
 
 from .const import ATTR_DIRECTION, ATTR_RAW_MGDL, DOMAIN
 from .coordinator import NightscoutCoordinator
@@ -414,10 +415,12 @@ class NightscoutSensor(CoordinatorEntity[NightscoutCoordinator], SensorEntity):
         self.entity_description = description
         self._config_entry = entry
         self._attr_unique_id = f"{entry.unique_id}_{description.key}"
-        # Translation key = sensor key; drives the UI label.
+        # The friendly name comes from translations (``translation_key``).
         self._attr_translation_key = description.key
-        # Short slug (e.g. `_iob`) for entity_id; translation_key still drives UI labels.
-        self._attr_name = description.key
+        # Keep the short entity_id (``sensor.<title>_<key>``) that earlier
+        # versions produced when the key was used as the name; existing
+        # installs keep theirs through the entity registry anyway.
+        self.entity_id = f"sensor.{slugify(f'{entry.title} {description.key}')}"
 
     @property
     def native_unit_of_measurement(self) -> str | None:
